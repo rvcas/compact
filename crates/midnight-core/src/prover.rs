@@ -26,6 +26,7 @@ use std::pin::pin;
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll, Waker};
 
+#[cfg(not(target_arch = "wasm32"))]
 use midnight_base_crypto::data_provider::{FetchMode, MidnightDataProvider, OutputMode};
 use midnight_base_crypto::fab::AlignedValue;
 use midnight_onchain_runtime::ops::Op;
@@ -254,8 +255,10 @@ impl NativeProver {
 
     /// Fetch (if not cached) and return the zero-copy `ParamsProver` for degree `k`.
     ///
-    /// Uses Midnight's `MidnightDataProvider` (local disk cache + SHA-256 verification) inside a
-    /// short-lived `current_thread` Tokio runtime that is dropped immediately after loading.
+    /// On native targets, falls back to Midnight's `MidnightDataProvider` (local disk cache +
+    /// SHA-256 verification) inside a short-lived `current_thread` Tokio runtime that is dropped
+    /// immediately after loading. On `wasm32`, callers must preload parameters via
+    /// [`Self::insert_params`] (e.g. fetched over HTTP / Cache API).
     pub fn get_or_fetch_params(&self, k: u8) -> Result<ParamsProver, MidnightError> {
         if let Some(cached) = self
             .params_cache
@@ -267,24 +270,35 @@ impl NativeProver {
             return Ok(cached);
         }
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let params = rt.block_on(async {
-            let provider = MidnightDataProvider::new(FetchMode::OnDemand, OutputMode::Log, vec![])
-                .map_err(|e| MidnightError::DataProvider(e.to_string()))?;
-            provider
-                .get_params(k)
-                .await
-                .map_err(|e| MidnightError::DataProvider(format!("k={k}: {e}")))
-        })?;
-        drop(rt);
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(MidnightError::DataProvider(format!(
+                "KZG parameters for k={k} not preloaded; call insert_params(k, bytes) first"
+            )))
+        }
 
-        self.params_cache
-            .write()
-            .expect("params_cache lock not poisoned")
-            .insert(k, params.clone());
-        Ok(params)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let params = rt.block_on(async {
+                let provider =
+                    MidnightDataProvider::new(FetchMode::OnDemand, OutputMode::Log, vec![])
+                        .map_err(|e| MidnightError::DataProvider(e.to_string()))?;
+                provider
+                    .get_params(k)
+                    .await
+                    .map_err(|e| MidnightError::DataProvider(format!("k={k}: {e}")))
+            })?;
+            drop(rt);
+
+            self.params_cache
+                .write()
+                .expect("params_cache lock not poisoned")
+                .insert(k, params.clone());
+            Ok(params)
+        }
     }
 
     /// Prove a serialized [`ProofPreimage`] using explicit `.prover` + `.bzkir` bytes.

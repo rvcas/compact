@@ -20,6 +20,8 @@ export default defineConfig({
     entry: [
       "src/index.ts",
       "src/compact.ts",
+      "src/compact-node.ts",
+      "src/compact-wasm.ts",
       "src/node.ts",
       "src/wasm.ts",
       "src/testing.ts",

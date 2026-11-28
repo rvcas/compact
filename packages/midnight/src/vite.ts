@@ -14,10 +14,12 @@
 // limitations under the License.
 
 /**
- * `@rvcas/midnight/vite` — Vite plugin for Compact smart contracts.
+ * `@rvcas/midnight/vite` — Vite plugin for Compact smart contracts & fullstack Midnight apps.
  *
- * Watches `.compact` source files and invokes the `compact` CLI (`compact build`) automatically
- * during dev/build without embedding the compiler in JavaScript.
+ * 1. Configures Vite SSR and dependency pre-bundling so `@rvcas/midnight-native` stays external
+ *    in Node server environments while `@rvcas/midnight-wasm` serves `.wasm` assets cleanly in
+ *    client environments.
+ * 2. Watches `.compact` source files and invokes the `compact` CLI (`compact build`) automatically.
  */
 
 import { execFile } from "node:child_process";
@@ -29,8 +31,8 @@ const execFileAsync = promisify(execFile);
 export interface CompactVitePluginOptions {
   /** Path to the `compact` CLI binary (defaults to `"compact"` on `PATH`). */
   readonly binary?: string;
-  /** Entry `.compact` source files to compile. */
-  readonly contracts: ReadonlyArray<{
+  /** Entry `.compact` source files to compile (optional if using the plugin only for SSR/WASM config). */
+  readonly contracts?: ReadonlyArray<{
     readonly source: string;
     readonly outDir: string;
     readonly skipZk?: boolean;
@@ -40,15 +42,22 @@ export interface CompactVitePluginOptions {
 /** Minimal Vite plugin shape (avoids hard runtime dependency on `vite`). */
 export interface CompactVitePlugin {
   readonly name: string;
+  config(): {
+    readonly ssr: { readonly external: string[] };
+    readonly optimizeDeps: { readonly exclude: string[] };
+  };
   buildStart(): Promise<void>;
   handleHotUpdate?(ctx: { file: string }): Promise<void>;
 }
 
-/** Create a Vite plugin that compiles `.compact` contracts with the `compact` CLI. */
-export function compact(options: CompactVitePluginOptions): CompactVitePlugin {
+/** Create a Vite plugin for fullstack Midnight apps and `.compact` contract compilation. */
+export function compact(options: CompactVitePluginOptions = {}): CompactVitePlugin {
   const bin = options.binary ?? "compact";
+  const contracts = options.contracts ?? [];
 
-  async function compileOne(entry: CompactVitePluginOptions["contracts"][number]): Promise<void> {
+  async function compileOne(
+    entry: NonNullable<CompactVitePluginOptions["contracts"]>[number],
+  ): Promise<void> {
     const args = ["build", entry.source, entry.outDir];
     if (entry.skipZk) args.push("--skip-zk");
     await execFileAsync(bin, args);
@@ -56,13 +65,23 @@ export function compact(options: CompactVitePluginOptions): CompactVitePlugin {
 
   return {
     name: "@rvcas/midnight/vite",
+    config() {
+      return {
+        ssr: {
+          external: ["@rvcas/midnight-native"],
+        },
+        optimizeDeps: {
+          exclude: ["@rvcas/midnight", "@rvcas/midnight-native", "@rvcas/midnight-wasm"],
+        },
+      };
+    },
     async buildStart(): Promise<void> {
-      await Promise.all(options.contracts.map(compileOne));
+      await Promise.all(contracts.map(compileOne));
     },
     async handleHotUpdate(ctx: { file: string }): Promise<void> {
-      if (!ctx.file.endsWith(".compact")) return;
-      const matching = options.contracts.filter((c) => ctx.file.endsWith(c.source));
-      await Promise.all((matching.length > 0 ? matching : options.contracts).map(compileOne));
+      if (!ctx.file.endsWith(".compact") || contracts.length === 0) return;
+      const matching = contracts.filter((c) => ctx.file.endsWith(c.source));
+      await Promise.all((matching.length > 0 ? matching : contracts).map(compileOne));
     },
   };
 }

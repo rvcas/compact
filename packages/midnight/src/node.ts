@@ -22,14 +22,13 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as native from "@rvcas/midnight-native";
 
-import {
-  setDefaultEngine,
-  type BuildPreimageInput,
-  type CompiledKeys,
-  type EcPoint,
-  type MidnightEngine,
-  type ProveResult,
-  type VmQueryResult,
+import type {
+  BuildPreimageInput,
+  CompiledKeys,
+  EcPoint,
+  MidnightEngine,
+  ProveResult,
+  VmQueryResult,
 } from "./engine.js";
 import type { ProofProvider, ProvingKeyMaterial, ZKConfigProvider } from "./providers.js";
 
@@ -96,12 +95,6 @@ export const nativeEngine: MidnightEngine = {
     return native.verifyProof(proofBytes, vkBytes, publicInputs);
   },
 };
-
-/** Register `nativeEngine` as the default engine for `@rvcas/midnight/compact`. */
-export function useNativeEngine(): MidnightEngine {
-  setDefaultEngine(nativeEngine);
-  return nativeEngine;
-}
 
 /**
  * Load `.bzkir`, `.prover`, and `.verifier` circuit artifacts directly from a `compact build`

@@ -44,9 +44,12 @@ midnight-core = { path = "crates/midnight-core" }
 
 # External dependencies
 clap = "4.6"
+getrandom_02 = { package = "getrandom", version = "0.2" }
+getrandom_04 = { package = "getrandom", version = "0.4" }
 hex = "0.4"
 indoc = "2.0"
 insta = "1.49"
+js-sys = "0.3"
 miette = "7.6"
 midnight-base-crypto = "1.1"
 midnight-coin-structure = "3.0"
@@ -76,6 +79,7 @@ soa-rs = "1.0"
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = "1"
+wasm-bindgen = "=0.2.129"
 
 # The profile that 'dist' will build with
 [profile.dist]

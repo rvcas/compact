@@ -7,3 +7,4 @@ packages/*/dist/
 packages/native/*.node
 packages/native/index.js
 packages/native/index.d.ts
+packages/wasm/midnight_wasm*

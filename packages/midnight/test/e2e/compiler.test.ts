@@ -20,21 +20,15 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import {
-  createFsZkConfigProvider,
-  createNativeProver,
-  nativeEngine,
-  useNativeEngine,
-} from "../../src/node.js";
+import { createFsZkConfigProvider, createNativeProver, nativeEngine } from "../../src/node.js";
+import { createWasmProver, wasmEngine } from "../../src/wasm.js";
 import { createContractSimulator } from "../../src/testing.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(TEST_DIR, "../../../..");
 
 describe("compiler <-> @rvcas/midnight e2e", () => {
-  test("compiles examples/counter.compact, runs generated JS on native Impact VM, and checks ZKIR preimage", async () => {
-    useNativeEngine();
-
+  test("compiles examples/counter.compact and runs generated JS + ZKIR check on both packed Node (napi-rs) and WASM entries with zero setup", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "midnight-sdk-e2e-"));
     try {
       const compactBin = join(REPO_ROOT, "target/debug/compact");
@@ -44,43 +38,60 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
       });
 
       const generatedJsPath = join(tmp, "contract/index.js");
-      const compactRuntimeUrl = pathToFileURL(resolve(TEST_DIR, "../../dist/compact.mjs")).href;
-      const generatedJs = readFileSync(generatedJsPath, "utf8").replace(
-        "@midnight-ntwrk/compact-runtime",
-        compactRuntimeUrl,
-      );
-      const runnablePath = join(tmp, "contract/index.mjs");
-      writeFileSync(runnablePath, generatedJs);
-
-      const mod = (await import(pathToFileURL(runnablePath).href)) as {
-        Contract: new (witnesses: Record<string, never>) => any;
-        ledger: (state: any) => { readonly round: bigint };
-      };
-
-      const sim = createContractSimulator({
-        contract: new mod.Contract({}),
-        ledger: mod.ledger,
-        initialPrivateState: {},
-        engine: nativeEngine,
-      });
-
-      expect(sim.getLedger().round).toBe(0n);
-
-      const step1 = sim.call("increment");
-      expect(step1.result).toEqual([]);
-      expect(step1.ledger.round).toBe(1n);
-      expect(step1.gas.computeTimePs).toBeGreaterThan(0n);
-
-      const step2 = sim.call("increment");
-      expect(step2.ledger.round).toBe(2n);
-
+      const rawJs = readFileSync(generatedJsPath, "utf8");
       const zkConfig = createFsZkConfigProvider(tmp);
       const irBytes = await zkConfig.getIr("increment");
-      expect(nativeEngine.irK(irBytes)).toBeGreaterThanOrEqual(1);
 
-      const prover = createNativeProver(zkConfig);
-      const skips = await prover.check(step1.preimageBytes, "increment");
-      expect(skips.every((s) => s === null)).toBe(true);
+      const entries = [
+        {
+          label: "node",
+          bundlePath: resolve(TEST_DIR, "../../dist/compact-node.mjs"),
+          engine: nativeEngine,
+          prover: createNativeProver(zkConfig),
+        },
+        {
+          label: "wasm",
+          bundlePath: resolve(TEST_DIR, "../../dist/compact-wasm.mjs"),
+          engine: wasmEngine,
+          prover: createWasmProver(zkConfig),
+        },
+      ];
+
+      for (const entry of entries) {
+        const runnablePath = join(tmp, `contract/index.${entry.label}.mjs`);
+        writeFileSync(
+          runnablePath,
+          rawJs.replace("@midnight-ntwrk/compact-runtime", pathToFileURL(entry.bundlePath).href),
+        );
+
+        const mod = (await import(pathToFileURL(runnablePath).href)) as {
+          Contract: new (witnesses: Record<string, never>) => any;
+          ledger: (state: any) => { readonly round: bigint };
+        };
+
+        // Notice: zero `useNativeEngine()` or manual WASM init — conditional export entries
+        // auto-bind the appropriate engine out of the box!
+        const sim = createContractSimulator({
+          contract: new mod.Contract({}),
+          ledger: mod.ledger,
+          initialPrivateState: {},
+          engine: entry.engine,
+        });
+
+        expect(sim.getLedger().round).toBe(0n);
+
+        const step1 = sim.call("increment");
+        expect(step1.result).toEqual([]);
+        expect(step1.ledger.round).toBe(1n);
+        expect(step1.gas.computeTimePs).toBeGreaterThan(0n);
+
+        const step2 = sim.call("increment");
+        expect(step2.ledger.round).toBe(2n);
+
+        expect(entry.engine.irK(irBytes)).toBeGreaterThanOrEqual(1);
+        const skips = await entry.prover.check(step1.preimageBytes, "increment");
+        expect(skips.every((s) => s === null)).toBe(true);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -76,6 +76,10 @@ jobs:
           rustc -Vv
           echo "::add-matcher::.github/rust-matcher.json"
       - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.129
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1.22.0
         with:

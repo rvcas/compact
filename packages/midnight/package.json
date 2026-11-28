@@ -19,8 +19,18 @@
       "default": "./dist/index.mjs"
     },
     "./compact": {
-      "types": "./dist/compact.d.mts",
-      "default": "./dist/compact.mjs"
+      "browser": {
+        "types": "./dist/compact.d.mts",
+        "default": "./dist/compact-wasm.mjs"
+      },
+      "node": {
+        "types": "./dist/compact.d.mts",
+        "default": "./dist/compact-node.mjs"
+      },
+      "default": {
+        "types": "./dist/compact.d.mts",
+        "default": "./dist/compact-wasm.mjs"
+      }
     },
     "./node": {
       "types": "./dist/node.d.mts",
@@ -40,7 +50,8 @@
     }
   },
   "dependencies": {
-    "@rvcas/midnight-native": "workspace:*"
+    "@rvcas/midnight-native": "workspace:*",
+    "@rvcas/midnight-wasm": "workspace:*"
   },
   "peerDependencies": {
     "vite": ">=6.0.0"

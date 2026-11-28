@@ -1,0 +1,26 @@
+{
+  "name": "@rvcas/midnight-wasm",
+  "version": "0.1.0",
+  "description": "Browser & Edge WebAssembly engine (Impact VM, crypto, and Halo2 ZKIR prover) for @rvcas/midnight",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rvcas/compact.git",
+    "directory": "packages/wasm"
+  },
+  "files": [
+    "midnight_wasm.js",
+    "midnight_wasm.d.ts",
+    "midnight_wasm_bg.wasm",
+    "midnight_wasm_bg.wasm.d.ts"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./midnight_wasm.d.ts",
+      "default": "./midnight_wasm.js"
+    },
+    "./midnight_wasm_bg.wasm": "./midnight_wasm_bg.wasm"
+  }
+}

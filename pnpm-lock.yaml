@@ -26,8 +26,13 @@ importers:
       '@rvcas/midnight-native':
         specifier: workspace:*
         version: link:../native
+      '@rvcas/midnight-wasm':
+        specifier: workspace:*
+        version: link:../wasm
 
   packages/native: {}
+
+  packages/wasm: {}
 
 packages:
 

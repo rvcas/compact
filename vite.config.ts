@@ -26,6 +26,7 @@ export default defineConfig({
       "packages/*/dist/**",
       "packages/native/index.js",
       "packages/native/index.d.ts",
+      "packages/wasm/midnight_wasm*",
       ".github/workflows/release.yml",
       "**/*.toml",
       "pnpm-lock.yaml",
@@ -40,6 +41,7 @@ export default defineConfig({
       "packages/*/dist/**",
       "packages/native/index.js",
       "packages/native/index.d.ts",
+      "packages/wasm/midnight_wasm*",
     ],
   },
   test: {

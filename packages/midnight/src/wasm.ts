@@ -14,10 +14,124 @@
 // limitations under the License.
 
 /**
- * `@rvcas/midnight/wasm` — Browser-safe fetch artifact providers and Web Worker WASM prover.
+ * `@rvcas/midnight/wasm` — Browser & Edge WebAssembly engine, embedded WASM Halo2 prover,
+ * and fetch-based artifact providers (zero Docker proof server required).
  */
 
-import type { ProvingKeyMaterial, ZKConfigProvider } from "./providers.js";
+import initWasmModule, * as wasm from "@rvcas/midnight-wasm";
+
+import type {
+  BuildPreimageInput,
+  CompiledKeys,
+  EcPoint,
+  MidnightEngine,
+  ProveResult,
+  VmQueryResult,
+} from "./engine.js";
+import type { ProofProvider, ProvingKeyMaterial, ZKConfigProvider } from "./providers.js";
+
+async function loadWasmOnce(): Promise<void> {
+  // In Node.js (e.g. Vitest or SSR tests importing `@rvcas/midnight/wasm` explicitly),
+  // `fetch(file://...)` is unsupported, so load the sibling `.wasm` binary from disk.
+  const isNode =
+    typeof process !== "undefined" &&
+    typeof process.versions === "object" &&
+    Boolean(process.versions?.node);
+  if (isNode) {
+    const fsSpecifier = "node:fs/promises";
+    const moduleSpecifier = "node:module";
+    const [{ readFile }, { createRequire }] = (await Promise.all([
+      import(/* @vite-ignore */ fsSpecifier),
+      import(/* @vite-ignore */ moduleSpecifier),
+    ])) as [
+      { readFile(path: string): Promise<Uint8Array> },
+      { createRequire(url: string): { resolve(id: string): string } },
+    ];
+    const req = createRequire(import.meta.url);
+    const wasmPath = req.resolve("@rvcas/midnight-wasm/midnight_wasm_bg.wasm");
+    const bytes = await readFile(wasmPath);
+    wasm.initSync({ module: bytes });
+    return;
+  }
+
+  await initWasmModule();
+}
+
+await loadWasmOnce();
+
+/** WebAssembly (`wasm-bindgen`) implementation of `MidnightEngine` for browsers & edge runtimes. */
+export const wasmEngine: MidnightEngine = {
+  transientHash(elems: Uint8Array[]): Uint8Array {
+    return wasm.transientHash(elems);
+  },
+  hashToField(data: Uint8Array): Uint8Array {
+    return wasm.hashToField(data);
+  },
+  ecAdd(a: EcPoint, b: EcPoint): EcPoint {
+    return wasm.ecAdd(a.x, a.y, b.x, b.y) as EcPoint;
+  },
+  ecMul(point: EcPoint, scalar: Uint8Array): EcPoint {
+    return wasm.ecMul(point.x, point.y, scalar) as EcPoint;
+  },
+  ecMulGenerator(scalar: Uint8Array): EcPoint {
+    return wasm.ecMulGenerator(scalar) as EcPoint;
+  },
+  sampleCommCommRand(): Uint8Array {
+    return wasm.sampleCommCommRand();
+  },
+  sampleSigningKey(): Uint8Array {
+    return wasm.sampleSigningKey();
+  },
+  signatureVerifyingKey(signingKey: Uint8Array): Uint8Array {
+    return wasm.signatureVerifyingKey(signingKey);
+  },
+  signData(signingKey: Uint8Array, message: Uint8Array): Uint8Array {
+    return wasm.signData(signingKey, message);
+  },
+  verifySignature(verifyingKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
+    return wasm.verifySignature(verifyingKey, message, signature);
+  },
+  emptyStateValueBytes(): Uint8Array {
+    return wasm.emptyStateValueBytes();
+  },
+  stateValueCounterBytes(value: bigint): Uint8Array {
+    return wasm.stateValueCounterBytes(value);
+  },
+  stateValueArrayBytes(items: Uint8Array[]): Uint8Array {
+    return wasm.stateValueArrayBytes(items);
+  },
+  readCounterAtBytes(stateBytes: Uint8Array, index: number): bigint {
+    return wasm.readCounterAtBytes(stateBytes, index);
+  },
+  queryGatherJson(stateBytes: Uint8Array, address: Uint8Array, opsJson: string): VmQueryResult {
+    return wasm.queryGatherJson(stateBytes, address, opsJson) as VmQueryResult;
+  },
+  irK(irBytes: Uint8Array): number {
+    return wasm.irK(irBytes);
+  },
+  jsonIrToBinary(json: string): Uint8Array {
+    return wasm.jsonIrToBinary(json);
+  },
+  buildContractProofPreimageBytes(input: BuildPreimageInput): Uint8Array {
+    return wasm.buildContractProofPreimageBytes(
+      input.inputJson,
+      input.outputJson,
+      input.privateTranscriptOutputsJson,
+      input.verifiedOpsJson,
+      input.bindingInput,
+      input.commCommRand,
+      input.keyLocation,
+    );
+  },
+  checkPreimage(preimageBytes: Uint8Array, irBytes: Uint8Array): Array<number | null> {
+    return (wasm.checkPreimage(preimageBytes, irBytes) as Array<number | null>).map(
+      (v) => v ?? null,
+    );
+  },
+  verifyProof(proofBytes: Uint8Array, vkBytes: Uint8Array, publicInputs: Uint8Array[]): boolean {
+    return wasm.verifyProof(proofBytes, vkBytes, publicInputs);
+  },
+};
 
 /**
  * Browser-safe `ZKConfigProvider` fetching `zkir/<circuit>.bzkir` and
@@ -52,4 +166,77 @@ export function createFetchZkConfigProvider(baseUrl: string): ZKConfigProvider {
   };
 
   return { getZkConfig, getProverKey, getVerifierKey, getIr };
+}
+
+/** Optional fetcher for KZG SRS bytes (`bls_midnight_2p{k}`) used by the WASM prover. */
+export type ParamsFetcher = (k: number) => Promise<Uint8Array>;
+
+/**
+ * Embedded WASM Halo2 `ProofProvider` backed by `midnight-wasm`.
+ *
+ * Preloads KZG SRS params on demand via `paramsFetcher` (or explicit `insertParams(k, bytes)`).
+ */
+export function createWasmProver(
+  zkConfigProvider: ZKConfigProvider,
+  paramsFetcher?: ParamsFetcher,
+): ProofProvider & {
+  insertParams(k: number, rawBytes: Uint8Array): void;
+} {
+  const handle = new wasm.WasmProverHandle();
+  const loadedKs = new Set<number>();
+
+  async function ensureParams(irBytes: Uint8Array): Promise<void> {
+    const k = wasm.irK(irBytes);
+    if (loadedKs.has(k)) return;
+    if (!paramsFetcher) return;
+    const raw = await paramsFetcher(k);
+    handle.insertParams(k, raw);
+    loadedKs.add(k);
+  }
+
+  return {
+    insertParams(k: number, rawBytes: Uint8Array): void {
+      handle.insertParams(k, rawBytes);
+      loadedKs.add(k);
+    },
+
+    async check(preimageBytes: Uint8Array, circuitId: string): Promise<Array<number | null>> {
+      const ir = await zkConfigProvider.getIr(circuitId);
+      return wasmEngine.checkPreimage(preimageBytes, ir);
+    },
+
+    async prove(
+      preimageBytes: Uint8Array,
+      circuitId: string,
+      overwriteBindingInput?: Uint8Array,
+    ): Promise<ProveResult> {
+      const { proverKey, ir } = await zkConfigProvider.getZkConfig(circuitId);
+      await ensureParams(ir);
+      const res = handle.proveWithMaterial(
+        preimageBytes,
+        proverKey,
+        ir,
+        overwriteBindingInput,
+      ) as ProveResult;
+      return {
+        proofBytes: res.proofBytes,
+        publicInputs: res.publicInputs,
+        piSkips: res.piSkips.map((v) => v ?? null),
+      };
+    },
+
+    async verify(
+      proofBytes: Uint8Array,
+      circuitId: string,
+      publicInputs: Uint8Array[],
+    ): Promise<boolean> {
+      const vk = await zkConfigProvider.getVerifierKey(circuitId);
+      return wasmEngine.verifyProof(proofBytes, vk, publicInputs);
+    },
+
+    async compileKeys(irBytes: Uint8Array): Promise<CompiledKeys> {
+      await ensureParams(irBytes);
+      return handle.compileKeys(irBytes) as CompiledKeys;
+    },
+  };
 }

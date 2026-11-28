@@ -16,29 +16,12 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import { bytesToHex, createMemoryPrivateStateProvider, hexToBytes } from "../../src/index.js";
-import {
-  CompactTypeBoolean,
-  CompactTypeBytes,
-  CompactTypeField,
-  CompactTypeOpaqueString,
-  CompactTypeUnsignedInteger,
-  CompactTypeVector,
-  assert,
-  decodeCounter,
-  ecAdd,
-  ecMulGenerator,
-  emptyContractState,
-  equal,
-  queryLedger,
-  transientHash,
-  type CircuitContext,
-  type CircuitResults,
-  type ConstructorContext,
-  type ConstructorResult,
-  type StateValue,
-} from "../../src/compact.js";
-import { nativeEngine, useNativeEngine } from "../../src/node.js";
+import * as compactNode from "../../src/compact-node.js";
+import * as compactWasm from "../../src/compact-wasm.js";
+import { nativeEngine } from "../../src/node.js";
+import { wasmEngine } from "../../src/wasm.js";
 import { createContractSimulator } from "../../src/testing.js";
+import { compact as compactVitePlugin } from "../../src/vite.js";
 
 describe("@rvcas/midnight core", () => {
   test("hex codecs and memory private state provider", async () => {
@@ -59,31 +42,44 @@ describe("@rvcas/midnight core", () => {
     expect(await store.get("alice")).toBeNull();
   });
 
-  test("native crypto primitives (Poseidon, JubJub, Schnorr)", () => {
-    useNativeEngine();
+  test("native (napi-rs) and browser (WASM) engines produce identical crypto and work with zero setup", () => {
+    // Neither entry requires any manual `useNativeEngine()` or `init()` call.
+    const hNode = compactNode.transientHash([1n, 2n]);
+    const hWasm = compactWasm.transientHash([1n, 2n]);
+    expect(hNode).toBe(hWasm);
+    expect(hNode).not.toBe(compactNode.transientHash([2n, 1n]));
 
-    const h1 = transientHash([1n, 2n]);
-    const h2 = transientHash([1n, 2n]);
-    const h3 = transientHash([2n, 1n]);
-    expect(h1).toBe(h2);
-    expect(h1).not.toBe(h3);
+    const g1Node = compactNode.ecMulGenerator(1n);
+    const g1Wasm = compactWasm.ecMulGenerator(1n);
+    expect(g1Node).toEqual(g1Wasm);
 
-    const g1 = ecMulGenerator(1n);
-    const g2Mul = ecMulGenerator(2n);
-    const g2Add = ecAdd(g1, g1);
+    const g2Mul = compactWasm.ecMulGenerator(2n);
+    const g2Add = compactNode.ecAdd(g1Node, g1Node);
     expect(g2Mul).toEqual(g2Add);
 
+    // Cross-verify Schnorr signature signed in native and verified in WASM (and vice versa).
     const sk = nativeEngine.sampleSigningKey();
-    const vk = nativeEngine.signatureVerifyingKey(sk);
+    const vk = wasmEngine.signatureVerifyingKey(sk);
     const msg = new TextEncoder().encode("midnight-sdk");
     const sig = nativeEngine.signData(sk, msg);
-    expect(nativeEngine.verifySignature(vk, msg, sig)).toBe(true);
-    expect(nativeEngine.verifySignature(vk, new TextEncoder().encode("other"), sig)).toBe(false);
+    expect(wasmEngine.verifySignature(vk, msg, sig)).toBe(true);
+    expect(wasmEngine.verifySignature(vk, new TextEncoder().encode("other"), sig)).toBe(false);
   });
 });
 
 describe("@rvcas/midnight/compact", () => {
   test("round-trips Field, Boolean, Uint, Bytes, Vector, and OpaqueString codecs", () => {
+    const {
+      CompactTypeField,
+      CompactTypeBoolean,
+      CompactTypeUnsignedInteger,
+      CompactTypeBytes,
+      CompactTypeVector,
+      CompactTypeOpaqueString,
+      equal,
+      assert,
+    } = compactNode;
+
     expect(CompactTypeField.fromValue(CompactTypeField.toValue(123456789n))).toBe(123456789n);
     expect(CompactTypeField.fromValue(CompactTypeField.toValue(0n))).toBe(0n);
 
@@ -110,42 +106,52 @@ describe("@rvcas/midnight/compact", () => {
     expect(() => assert(false, "boom")).toThrow("failed assert: boom");
   });
 
-  test("executes Impact VM counter increments via ContractSimulator", () => {
-    const contract = {
-      witnesses: {},
-      impureCircuits: {
-        increment(
-          context: CircuitContext<Record<string, never>>,
-        ): CircuitResults<Record<string, never>, []> {
-          queryLedger(context, [
-            { idx: { cached: false, pushPath: true, path: 0 } },
-            { addi: { immediate: 1 } },
-            { ins: { cached: true, n: 1 } },
-          ]);
-          return { result: [], context };
+  test("executes Impact VM counter identically on both native (napi-rs) and WASM engines", () => {
+    for (const runtime of [compactNode, compactWasm]) {
+      const contract = {
+        witnesses: {},
+        impureCircuits: {
+          increment(
+            context: compactNode.CircuitContext<Record<string, never>>,
+          ): compactNode.CircuitResults<Record<string, never>, []> {
+            runtime.queryLedger(context, [
+              { idx: { cached: false, pushPath: true, path: 0 } },
+              { addi: { immediate: 1 } },
+              { ins: { cached: true, n: 1 } },
+            ]);
+            return { result: [], context };
+          },
         },
-      },
-      initialState(
-        context: ConstructorContext<Record<string, never>>,
-      ): ConstructorResult<Record<string, never>> {
-        return emptyContractState(context);
-      },
-    };
+        initialState(
+          context: compactNode.ConstructorContext<Record<string, never>>,
+        ): compactNode.ConstructorResult<Record<string, never>> {
+          return runtime.emptyContractState(context);
+        },
+      };
 
-    const sim = createContractSimulator({
-      contract,
-      ledger: (state: StateValue) => ({ round: decodeCounter(state, 0) }),
-      initialPrivateState: {},
-      engine: nativeEngine,
-    });
+      const sim = createContractSimulator({
+        contract,
+        ledger: (state: compactNode.StateValue) => ({ round: runtime.decodeCounter(state, 0) }),
+        initialPrivateState: {},
+        engine: runtime === compactNode ? nativeEngine : wasmEngine,
+      });
 
-    expect(sim.getLedger().round).toBe(0n);
-    const s1 = sim.call("increment");
-    expect(s1.ledger.round).toBe(1n);
-    expect(s1.gas.computeTimePs).toBeGreaterThan(0n);
-    expect(s1.preimageBytes.length).toBeGreaterThan(0);
+      expect(sim.getLedger().round).toBe(0n);
+      const s1 = sim.call("increment");
+      expect(s1.ledger.round).toBe(1n);
+      expect(s1.gas.computeTimePs).toBeGreaterThan(0n);
+      expect(s1.preimageBytes.length).toBeGreaterThan(0);
 
-    const s2 = sim.call("increment");
-    expect(s2.ledger.round).toBe(2n);
+      const s2 = sim.call("increment");
+      expect(s2.ledger.round).toBe(2n);
+    }
+  });
+
+  test("vite plugin configures SSR externals and optimizeDeps exclusions for fullstack apps", () => {
+    const plugin = compactVitePlugin();
+    const cfg = plugin.config();
+    expect(cfg.ssr.external).toContain("@rvcas/midnight-native");
+    expect(cfg.optimizeDeps.exclude).toContain("@rvcas/midnight-native");
+    expect(cfg.optimizeDeps.exclude).toContain("@rvcas/midnight-wasm");
   });
 });
