@@ -43,6 +43,7 @@ compact-test-utils = { path = "crates/compact-test-utils" }
 midnight-core = { path = "crates/midnight-core" }
 
 # External dependencies
+anyhow = "1.0"
 clap = "4.6"
 getrandom_02 = { package = "getrandom", version = "0.2" }
 getrandom_04 = { package = "getrandom", version = "0.4" }
@@ -54,6 +55,7 @@ miette = "7.6"
 midnight-base-crypto = "1.1"
 midnight-coin-structure = "3.0"
 midnight-curves = "0.3"
+midnight-ledger-v9 = "1.0"
 midnight-onchain-runtime = "4.0"
 midnight-proofs = "0.8"
 midnight-serialize = "1.2"

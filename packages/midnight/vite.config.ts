@@ -19,12 +19,16 @@ export default defineConfig({
   pack: {
     entry: [
       "src/index.ts",
+      "src/index-node.ts",
+      "src/index-wasm.ts",
       "src/compact.ts",
       "src/compact-node.ts",
       "src/compact-wasm.ts",
       "src/node.ts",
       "src/wasm.ts",
       "src/testing.ts",
+      "src/testing-node.ts",
+      "src/testing-wasm.ts",
       "src/vite.ts",
     ],
     format: ["esm"],

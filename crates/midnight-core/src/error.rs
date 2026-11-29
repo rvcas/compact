@@ -51,6 +51,9 @@ pub enum MidnightError {
     #[error("parameter / key data provider error: {0}")]
     DataProvider(String),
 
+    #[error("transaction error: {0}")]
+    Transaction(String),
+
     #[error("async runtime error: {0}")]
     Runtime(#[from] std::io::Error),
 }

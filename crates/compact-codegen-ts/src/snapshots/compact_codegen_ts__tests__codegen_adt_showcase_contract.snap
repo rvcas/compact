@@ -1658,6 +1658,59 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly init_nested: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly enqueue_batch: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly seed_range: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly manage_queue: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly reset_all: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = {
+	init_nested: {
+		ir: new URL("../zkir/init_nested.bzkir", import.meta.url),
+		proverKey: new URL("../keys/init_nested.prover", import.meta.url),
+		verifierKey: new URL("../keys/init_nested.verifier", import.meta.url)
+	},
+	enqueue_batch: {
+		ir: new URL("../zkir/enqueue_batch.bzkir", import.meta.url),
+		proverKey: new URL("../keys/enqueue_batch.prover", import.meta.url),
+		verifierKey: new URL("../keys/enqueue_batch.verifier", import.meta.url)
+	},
+	seed_range: {
+		ir: new URL("../zkir/seed_range.bzkir", import.meta.url),
+		proverKey: new URL("../keys/seed_range.prover", import.meta.url),
+		verifierKey: new URL("../keys/seed_range.verifier", import.meta.url)
+	},
+	manage_queue: {
+		ir: new URL("../zkir/manage_queue.bzkir", import.meta.url),
+		proverKey: new URL("../keys/manage_queue.prover", import.meta.url),
+		verifierKey: new URL("../keys/manage_queue.verifier", import.meta.url)
+	},
+	reset_all: {
+		ir: new URL("../zkir/reset_all.bzkir", import.meta.url),
+		proverKey: new URL("../keys/reset_all.prover", import.meta.url),
+		verifierKey: new URL("../keys/reset_all.verifier", import.meta.url)
+	}
+};
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -3195,6 +3248,33 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = {
+	init_nested: {
+		ir: new URL("../zkir/init_nested.bzkir", import.meta.url),
+		proverKey: new URL("../keys/init_nested.prover", import.meta.url),
+		verifierKey: new URL("../keys/init_nested.verifier", import.meta.url)
+	},
+	enqueue_batch: {
+		ir: new URL("../zkir/enqueue_batch.bzkir", import.meta.url),
+		proverKey: new URL("../keys/enqueue_batch.prover", import.meta.url),
+		verifierKey: new URL("../keys/enqueue_batch.verifier", import.meta.url)
+	},
+	seed_range: {
+		ir: new URL("../zkir/seed_range.bzkir", import.meta.url),
+		proverKey: new URL("../keys/seed_range.prover", import.meta.url),
+		verifierKey: new URL("../keys/seed_range.verifier", import.meta.url)
+	},
+	manage_queue: {
+		ir: new URL("../zkir/manage_queue.bzkir", import.meta.url),
+		proverKey: new URL("../keys/manage_queue.prover", import.meta.url),
+		verifierKey: new URL("../keys/manage_queue.verifier", import.meta.url)
+	},
+	reset_all: {
+		ir: new URL("../zkir/reset_all.bzkir", import.meta.url),
+		proverKey: new URL("../keys/reset_all.prover", import.meta.url),
+		verifierKey: new URL("../keys/reset_all.verifier", import.meta.url)
+	}
+};
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -3272,4 +3352,31 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly init_nested: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly enqueue_batch: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly seed_range: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly manage_queue: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly reset_all: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};
 export {};

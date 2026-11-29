@@ -25,6 +25,7 @@ use midnight_core::prover::{
     self, ContractProofData, NativeProver, ProveOutput, build_contract_proof_preimage,
     serialize_preimage,
 };
+use midnight_core::tx::{self, CallTxInput, LocalLedger, ProvenTx};
 use midnight_core::vm::{
     self, VerifyOp, deserialize_state_value, empty_state_value, read_counter_at,
     serialize_state_value, state_value_array, state_value_counter,
@@ -623,5 +624,225 @@ impl NativeProverHandle {
             prover: self.inner.clone(),
             ir_bytes: ir_bytes.to_vec(),
         })
+    }
+
+    #[napi(ts_return_type = "Promise<ProvenTxJs>")]
+    pub fn prove_tx(&self, unproven_tx_bytes: Uint8Array) -> AsyncTask<ProveTxTask> {
+        AsyncTask::new(ProveTxTask {
+            prover: self.inner.clone(),
+            unproven_tx_bytes: unproven_tx_bytes.to_vec(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Midnight Ledger v9 Transactions & Local Ledger
+// ---------------------------------------------------------------------------
+
+#[napi(object)]
+pub struct DeployOperationJs {
+    pub name: String,
+    pub verifier_key: Uint8Array,
+}
+
+#[napi(object)]
+pub struct BuiltDeployTxJs {
+    pub contract_address: Uint8Array,
+    pub tx_bytes: Uint8Array,
+    pub tx_hash: Uint8Array,
+}
+
+#[napi(object)]
+pub struct ProvenTxJs {
+    pub tx_bytes: Uint8Array,
+    pub tx_hash: Uint8Array,
+}
+
+#[napi(object)]
+pub struct BuildCallTxInputJs {
+    pub network_id: String,
+    pub contract_address: Uint8Array,
+    pub entry_point: String,
+    pub contract_state_bytes: Uint8Array,
+    pub verifier_key_bytes: Uint8Array,
+    pub verified_ops_json: String,
+    pub input_json: Option<String>,
+    pub output_json: Option<String>,
+    pub private_transcript_outputs_json: Option<String>,
+    pub comm_comm_rand: Option<Uint8Array>,
+    pub key_location: String,
+    pub ttl_secs: BigInt,
+}
+
+#[napi(object)]
+pub struct LocalApplyResultJs {
+    pub tx_hash: Uint8Array,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+pub struct ProveTxTask {
+    prover: NativeProver,
+    unproven_tx_bytes: Vec<u8>,
+}
+
+#[napi]
+impl Task for ProveTxTask {
+    type Output = ProvenTx;
+    type JsValue = ProvenTxJs;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        tx::prove_tx(&self.prover, &self.unproven_tx_bytes).map_err(to_napi_err)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(ProvenTxJs {
+            tx_bytes: Uint8Array::new(output.tx_bytes),
+            tx_hash: Uint8Array::new(output.tx_hash.to_vec()),
+        })
+    }
+}
+
+#[napi]
+pub fn build_deploy_tx(
+    network_id: String,
+    initial_state_bytes: Uint8Array,
+    operations: Vec<DeployOperationJs>,
+    ttl_secs: BigInt,
+) -> Result<BuiltDeployTxJs> {
+    let (_, ttl, lossless) = ttl_secs.get_u64();
+    if !lossless {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "ttlSecs must be a non-negative u64",
+        ));
+    }
+    let ops: Vec<(String, Vec<u8>)> = operations
+        .into_iter()
+        .map(|op| (op.name, op.verifier_key.to_vec()))
+        .collect();
+    let built = tx::build_deploy_tx(&network_id, initial_state_bytes.as_ref(), &ops, ttl)
+        .map_err(to_napi_err)?;
+    Ok(BuiltDeployTxJs {
+        contract_address: Uint8Array::new(built.contract_address.to_vec()),
+        tx_bytes: Uint8Array::new(built.tx_bytes),
+        tx_hash: Uint8Array::new(built.tx_hash.to_vec()),
+    })
+}
+
+#[napi]
+pub fn build_call_tx(input: BuildCallTxInputJs) -> Result<Uint8Array> {
+    let (_, ttl, lossless) = input.ttl_secs.get_u64();
+    if !lossless {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "ttlSecs must be a non-negative u64",
+        ));
+    }
+    let empty_aligned = || AlignedValue {
+        value: Default::default(),
+        alignment: <()>::alignment(),
+    };
+    let arg_in: AlignedValue = match input.input_json {
+        Some(s) => serde_json::from_str(&s)
+            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid inputJson: {e}")))?,
+        None => empty_aligned(),
+    };
+    let arg_out: AlignedValue = match input.output_json {
+        Some(s) => serde_json::from_str(&s)
+            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid outputJson: {e}")))?,
+        None => empty_aligned(),
+    };
+    let private_outputs: Vec<AlignedValue> = match input.private_transcript_outputs_json {
+        Some(s) => serde_json::from_str(&s).map_err(|e| {
+            Error::new(
+                Status::InvalidArg,
+                format!("invalid privateTranscriptOutputsJson: {e}"),
+            )
+        })?,
+        None => Vec::new(),
+    };
+    let verified_ops: Vec<VerifyOp> = serde_json::from_str(&input.verified_ops_json)
+        .map_err(|e| Error::new(Status::InvalidArg, format!("invalid verifiedOpsJson: {e}")))?;
+    let comm_comm_rand = match input.comm_comm_rand {
+        Some(b) => crypto::fr_from_le_bytes(b.as_ref()).map_err(to_napi_err)?,
+        None => crypto::sample_communication_commitment_randomness(),
+    };
+    let addr = to_32_bytes(input.contract_address.as_ref(), "contractAddress")?;
+    let bytes = tx::build_call_tx(&CallTxInput {
+        network_id: input.network_id,
+        contract_address: addr,
+        entry_point: input.entry_point,
+        contract_state_bytes: input.contract_state_bytes.to_vec(),
+        verifier_key_bytes: input.verifier_key_bytes.to_vec(),
+        verified_ops,
+        input: arg_in,
+        output: arg_out,
+        private_transcript_outputs: private_outputs,
+        comm_comm_rand,
+        key_location: input.key_location,
+        ttl_secs: ttl,
+    })
+    .map_err(to_napi_err)?;
+    Ok(Uint8Array::new(bytes))
+}
+
+#[napi]
+pub fn tx_hash(sealed_tx_bytes: Uint8Array) -> Result<Uint8Array> {
+    let hash = tx::tx_hash(sealed_tx_bytes.as_ref()).map_err(to_napi_err)?;
+    Ok(Uint8Array::new(hash.to_vec()))
+}
+
+/// In-memory Midnight v9 `LedgerState` handle for zero-Docker transaction verification & execution.
+#[napi]
+pub struct LocalLedgerHandle {
+    inner: LocalLedger,
+}
+
+#[napi]
+impl LocalLedgerHandle {
+    #[napi(constructor)]
+    pub fn new(network_id: String) -> Self {
+        Self {
+            inner: LocalLedger::new(network_id),
+        }
+    }
+
+    #[napi]
+    pub fn apply_tx(
+        &self,
+        sealed_tx_bytes: Uint8Array,
+        now_secs: BigInt,
+        verify_proofs: bool,
+        enforce_balancing: bool,
+    ) -> Result<LocalApplyResultJs> {
+        let (_, now, lossless) = now_secs.get_u64();
+        if !lossless {
+            return Err(Error::new(
+                Status::InvalidArg,
+                "nowSecs must be a non-negative u64",
+            ));
+        }
+        let res = self
+            .inner
+            .apply_tx(
+                sealed_tx_bytes.as_ref(),
+                now,
+                verify_proofs,
+                enforce_balancing,
+            )
+            .map_err(to_napi_err)?;
+        Ok(LocalApplyResultJs {
+            tx_hash: Uint8Array::new(res.tx_hash.to_vec()),
+            status: res.status.as_str().to_string(),
+            error: res.error,
+        })
+    }
+
+    #[napi]
+    pub fn contract_state_bytes(&self, contract_address: Uint8Array) -> Result<Option<Uint8Array>> {
+        let addr = to_32_bytes(contract_address.as_ref(), "contractAddress")?;
+        let state = self.inner.contract_state_bytes(addr).map_err(to_napi_err)?;
+        Ok(state.map(Uint8Array::new))
     }
 }

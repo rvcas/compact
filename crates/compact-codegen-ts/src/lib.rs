@@ -74,7 +74,7 @@ pub fn generate_ts(input: &TsCodegenInput<'_>) -> Result<GeneratedTs, TsCodegenE
 }
 
 /// Generate TypeScript, JavaScript ESM, `.d.ts`, and source map importing `runtime_module`
-/// (defaults to `"@rvcas/midnight/compact"`; pass `"@midnight-ntwrk/compact-runtime"` to opt into the legacy runtime).
+/// (defaults to `"@rvcas/midnight/compact"`).
 pub fn generate_ts_with_runtime(
     input: &TsCodegenInput<'_>,
     runtime_module: &str,
@@ -579,6 +579,17 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
 
         // export class Contract<T, W extends Witnesses<T> = Witnesses<T>> { ... }
         body.push(self.build_contract_class());
+
+        // export const artifacts = { <circuit>: { ir, proverKey, verifierKey }, ... };
+        if self
+            .input
+            .program
+            .circuits
+            .iter()
+            .any(|c| c.exported && !c.pure)
+        {
+            body.push(self.build_artifacts_const());
+        }
 
         // export const _expectedVk: Record<string, string> = { ... };
         if !self.input.verifier_key_hashes.is_empty() {
@@ -2204,6 +2215,102 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             false,
             None,
             self,
+        )
+    }
+
+    fn build_relative_asset_url(&self, rel_path: &str) -> Expression<'a> {
+        let import_meta_url = Expression::new_static_member_expression(
+            SPAN,
+            Expression::new_import_meta(SPAN, self),
+            IdentifierName::new(SPAN, self.ident("url"), self),
+            false,
+            self,
+        );
+        let mut args = ArenaVec::with_capacity_in(2, self);
+        args.push(Argument::from(self.expr_str(SPAN, rel_path)));
+        args.push(Argument::from(import_meta_url));
+        Expression::new_new_expression(SPAN, self.expr_ident(SPAN, "URL"), None, args, self)
+    }
+
+    fn build_artifacts_const(&self) -> Statement<'a> {
+        let proof_circuits: Vec<&str> = self
+            .input
+            .program
+            .circuits
+            .iter()
+            .filter(|c| c.exported && !c.pure)
+            .map(|c| c.name.as_str())
+            .collect();
+
+        let mut props = ArenaVec::with_capacity_in(proof_circuits.len(), self);
+        let mut type_members = ArenaVec::with_capacity_in(proof_circuits.len(), self);
+
+        for name in proof_circuits {
+            let mut circuit_props = ArenaVec::with_capacity_in(3, self);
+            for (field, rel_path) in [
+                ("ir", format!("../zkir/{name}.bzkir")),
+                ("proverKey", format!("../keys/{name}.prover")),
+                ("verifierKey", format!("../keys/{name}.verifier")),
+            ] {
+                circuit_props.push(ObjectPropertyKind::new_object_property(
+                    SPAN,
+                    PropertyKind::Init,
+                    PropertyKey::StaticIdentifier(IdentifierName::boxed(
+                        SPAN,
+                        self.ident(field),
+                        self,
+                    )),
+                    self.build_relative_asset_url(&rel_path),
+                    false,
+                    false,
+                    false,
+                    self,
+                ));
+            }
+            props.push(ObjectPropertyKind::new_object_property(
+                SPAN,
+                PropertyKind::Init,
+                PropertyKey::StaticIdentifier(IdentifierName::boxed(SPAN, self.ident(name), self)),
+                Expression::new_object_expression(SPAN, circuit_props, self),
+                false,
+                false,
+                false,
+                self,
+            ));
+
+            let mut field_sigs = ArenaVec::with_capacity_in(3, self);
+            for field in ["ir", "proverKey", "verifierKey"] {
+                field_sigs.push(TSSignature::new_ts_property_signature(
+                    SPAN,
+                    false,
+                    false,
+                    true,
+                    PropertyKey::StaticIdentifier(IdentifierName::boxed(
+                        SPAN,
+                        self.ident(field),
+                        self,
+                    )),
+                    Some(self.ts_type_annotation(self.ts_type_ref("URL", None))),
+                    self,
+                ));
+            }
+            let circuit_ty = TSType::new_ts_type_literal(SPAN, field_sigs, self);
+            type_members.push(TSSignature::new_ts_property_signature(
+                SPAN,
+                false,
+                false,
+                true,
+                PropertyKey::StaticIdentifier(IdentifierName::boxed(SPAN, self.ident(name), self)),
+                Some(self.ts_type_annotation(circuit_ty)),
+                self,
+            ));
+        }
+
+        let ty = TSType::new_ts_type_literal(SPAN, type_members, self);
+        self.export_const(
+            "artifacts",
+            ty,
+            Expression::new_object_expression(SPAN, props, self),
         )
     }
 

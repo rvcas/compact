@@ -1780,6 +1780,49 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly check_time_window: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly mint_shielded_reward: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly manage_unshielded: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly inspect_caller: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = {
+	check_time_window: {
+		ir: new URL("../zkir/check_time_window.bzkir", import.meta.url),
+		proverKey: new URL("../keys/check_time_window.prover", import.meta.url),
+		verifierKey: new URL("../keys/check_time_window.verifier", import.meta.url)
+	},
+	mint_shielded_reward: {
+		ir: new URL("../zkir/mint_shielded_reward.bzkir", import.meta.url),
+		proverKey: new URL("../keys/mint_shielded_reward.prover", import.meta.url),
+		verifierKey: new URL("../keys/mint_shielded_reward.verifier", import.meta.url)
+	},
+	manage_unshielded: {
+		ir: new URL("../zkir/manage_unshielded.bzkir", import.meta.url),
+		proverKey: new URL("../keys/manage_unshielded.prover", import.meta.url),
+		verifierKey: new URL("../keys/manage_unshielded.verifier", import.meta.url)
+	},
+	inspect_caller: {
+		ir: new URL("../zkir/inspect_caller.bzkir", import.meta.url),
+		proverKey: new URL("../keys/inspect_caller.prover", import.meta.url),
+		verifierKey: new URL("../keys/inspect_caller.verifier", import.meta.url)
+	}
+};
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -3447,6 +3490,28 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = {
+	check_time_window: {
+		ir: new URL("../zkir/check_time_window.bzkir", import.meta.url),
+		proverKey: new URL("../keys/check_time_window.prover", import.meta.url),
+		verifierKey: new URL("../keys/check_time_window.verifier", import.meta.url)
+	},
+	mint_shielded_reward: {
+		ir: new URL("../zkir/mint_shielded_reward.bzkir", import.meta.url),
+		proverKey: new URL("../keys/mint_shielded_reward.prover", import.meta.url),
+		verifierKey: new URL("../keys/mint_shielded_reward.verifier", import.meta.url)
+	},
+	manage_unshielded: {
+		ir: new URL("../zkir/manage_unshielded.bzkir", import.meta.url),
+		proverKey: new URL("../keys/manage_unshielded.prover", import.meta.url),
+		verifierKey: new URL("../keys/manage_unshielded.verifier", import.meta.url)
+	},
+	inspect_caller: {
+		ir: new URL("../zkir/inspect_caller.bzkir", import.meta.url),
+		proverKey: new URL("../keys/inspect_caller.prover", import.meta.url),
+		verifierKey: new URL("../keys/inspect_caller.verifier", import.meta.url)
+	}
+};
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -3507,4 +3572,26 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>, unlock_time: bigint): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly check_time_window: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly mint_shielded_reward: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly manage_unshielded: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly inspect_caller: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};
 export {};

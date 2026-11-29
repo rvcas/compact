@@ -244,6 +244,29 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly set: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly get: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = {
+	set: {
+		ir: new URL("../zkir/set.bzkir", import.meta.url),
+		proverKey: new URL("../keys/set.prover", import.meta.url),
+		verifierKey: new URL("../keys/set.verifier", import.meta.url)
+	},
+	get: {
+		ir: new URL("../zkir/get.bzkir", import.meta.url),
+		proverKey: new URL("../keys/get.prover", import.meta.url),
+		verifierKey: new URL("../keys/get.verifier", import.meta.url)
+	}
+};
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -452,6 +475,18 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = {
+	set: {
+		ir: new URL("../zkir/set.bzkir", import.meta.url),
+		proverKey: new URL("../keys/set.prover", import.meta.url),
+		verifierKey: new URL("../keys/set.verifier", import.meta.url)
+	},
+	get: {
+		ir: new URL("../zkir/get.bzkir", import.meta.url),
+		proverKey: new URL("../keys/get.prover", import.meta.url),
+		verifierKey: new URL("../keys/get.verifier", import.meta.url)
+	}
+};
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -484,3 +519,15 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly set: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly get: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};

@@ -60,6 +60,59 @@ export interface CompiledKeys {
   readonly k: number;
 }
 
+/** Named contract operation + tagged verifier key for `buildDeployTx`. */
+export interface DeployOperation {
+  readonly name: string;
+  readonly verifierKey: Uint8Array;
+}
+
+/** Output of building a sealed Midnight v9 contract deployment transaction. */
+export interface BuiltDeployTx {
+  readonly contractAddress: Uint8Array;
+  readonly txBytes: Uint8Array;
+  readonly txHash: Uint8Array;
+}
+
+/** Output of proving & sealing a Midnight v9 transaction. */
+export interface ProvenTx {
+  readonly txBytes: Uint8Array;
+  readonly txHash: Uint8Array;
+}
+
+/** Input parameters for building a canonical unproven Midnight v9 contract-call transaction. */
+export interface BuildCallTxInput {
+  readonly networkId: string;
+  readonly contractAddress: Uint8Array;
+  readonly entryPoint: string;
+  readonly contractStateBytes: Uint8Array;
+  readonly verifierKeyBytes: Uint8Array;
+  readonly verifiedOpsJson: string;
+  readonly inputJson?: string;
+  readonly outputJson?: string;
+  readonly privateTranscriptOutputsJson?: string;
+  readonly commCommRand?: Uint8Array;
+  readonly keyLocation: string;
+  readonly ttlSecs: bigint;
+}
+
+/** Result of applying a sealed transaction to an in-memory `LocalLedgerEngine`. */
+export interface LocalApplyResult {
+  readonly txHash: Uint8Array;
+  readonly status: "succeed" | "partial" | "fail";
+  readonly error?: string;
+}
+
+/** In-memory Midnight v9 `LedgerState` handle exposed by `nativeEngine` / `wasmEngine`. */
+export interface LocalLedgerEngine {
+  applyTx(
+    sealedTxBytes: Uint8Array,
+    nowSecs: bigint,
+    verifyProofs: boolean,
+    enforceBalancing: boolean,
+  ): LocalApplyResult;
+  contractStateBytes(contractAddress: Uint8Array): Uint8Array | null;
+}
+
 /**
  * Low-level protocol engine interface implemented by `@rvcas/midnight/node` (native `napi-rs`)
  * and `@rvcas/midnight/wasm` (browser WebAssembly).
@@ -100,11 +153,21 @@ export interface MidnightEngine {
     publicInputs: Uint8Array[],
     paramsBytes: Uint8Array,
   ): boolean;
+
+  buildDeployTx(
+    networkId: string,
+    initialStateBytes: Uint8Array,
+    operations: DeployOperation[],
+    ttlSecs: bigint,
+  ): BuiltDeployTx;
+  buildCallTx(input: BuildCallTxInput): Uint8Array;
+  txHash(sealedTxBytes: Uint8Array): Uint8Array;
+  createLocalLedger(networkId: string): LocalLedgerEngine;
 }
 
 let activeEngine: MidnightEngine | null = null;
 
-/** Register the active runtime engine (called automatically by `@rvcas/midnight/node` or `/wasm`). */
+/** Register a fallback runtime engine for engine-agnostic low-level helpers. */
 export function setDefaultEngine(engine: MidnightEngine): void {
   activeEngine = engine;
 }
@@ -113,7 +176,7 @@ export function setDefaultEngine(engine: MidnightEngine): void {
 export function getDefaultEngine(): MidnightEngine {
   if (!activeEngine) {
     throw new Error(
-      "No Midnight engine is registered. Import `@rvcas/midnight/node` (Node.js) or `@rvcas/midnight/wasm` (browser), or call `setDefaultEngine(...)`.",
+      "No Midnight engine is registered. Import from `@rvcas/midnight/compact` or `@rvcas/midnight/testing` (auto-selected per environment), pass `engine` explicitly (`nativeEngine` / `wasmEngine`), or call `setDefaultEngine(...)`.",
     );
   }
   return activeEngine;

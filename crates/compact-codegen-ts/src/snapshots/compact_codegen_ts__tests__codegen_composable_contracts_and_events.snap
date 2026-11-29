@@ -1240,6 +1240,49 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly relay_add: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly emit_and_forward: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly register_and_call: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly roundtrip_serialize: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = {
+	relay_add: {
+		ir: new URL("../zkir/relay_add.bzkir", import.meta.url),
+		proverKey: new URL("../keys/relay_add.prover", import.meta.url),
+		verifierKey: new URL("../keys/relay_add.verifier", import.meta.url)
+	},
+	emit_and_forward: {
+		ir: new URL("../zkir/emit_and_forward.bzkir", import.meta.url),
+		proverKey: new URL("../keys/emit_and_forward.prover", import.meta.url),
+		verifierKey: new URL("../keys/emit_and_forward.verifier", import.meta.url)
+	},
+	register_and_call: {
+		ir: new URL("../zkir/register_and_call.bzkir", import.meta.url),
+		proverKey: new URL("../keys/register_and_call.prover", import.meta.url),
+		verifierKey: new URL("../keys/register_and_call.verifier", import.meta.url)
+	},
+	roundtrip_serialize: {
+		ir: new URL("../zkir/roundtrip_serialize.bzkir", import.meta.url),
+		proverKey: new URL("../keys/roundtrip_serialize.prover", import.meta.url),
+		verifierKey: new URL("../keys/roundtrip_serialize.verifier", import.meta.url)
+	}
+};
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -2374,6 +2417,28 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = {
+	relay_add: {
+		ir: new URL("../zkir/relay_add.bzkir", import.meta.url),
+		proverKey: new URL("../keys/relay_add.prover", import.meta.url),
+		verifierKey: new URL("../keys/relay_add.verifier", import.meta.url)
+	},
+	emit_and_forward: {
+		ir: new URL("../zkir/emit_and_forward.bzkir", import.meta.url),
+		proverKey: new URL("../keys/emit_and_forward.prover", import.meta.url),
+		verifierKey: new URL("../keys/emit_and_forward.verifier", import.meta.url)
+	},
+	register_and_call: {
+		ir: new URL("../zkir/register_and_call.bzkir", import.meta.url),
+		proverKey: new URL("../keys/register_and_call.prover", import.meta.url),
+		verifierKey: new URL("../keys/register_and_call.verifier", import.meta.url)
+	},
+	roundtrip_serialize: {
+		ir: new URL("../zkir/roundtrip_serialize.bzkir", import.meta.url),
+		proverKey: new URL("../keys/roundtrip_serialize.prover", import.meta.url),
+		verifierKey: new URL("../keys/roundtrip_serialize.verifier", import.meta.url)
+	}
+};
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -2427,3 +2492,25 @@ export declare class Contract<
 		bytes: Uint8Array;
 	}): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly relay_add: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly emit_and_forward: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly register_and_call: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly roundtrip_serialize: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};

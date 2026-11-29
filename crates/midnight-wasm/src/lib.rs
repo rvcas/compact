@@ -26,6 +26,7 @@ use midnight_core::prover::{
     self, ContractProofData, NativeProver, ProveOutput, build_contract_proof_preimage,
     serialize_preimage,
 };
+use midnight_core::tx::{self, CallTxInput, LocalLedger};
 use midnight_core::vm::{
     self, VerifyOp, deserialize_state_value, empty_state_value, read_counter_at,
     serialize_state_value, state_value_array, state_value_counter,
@@ -516,5 +517,181 @@ impl WasmProverHandle {
         set_prop(&obj, "verifierKey", &Uint8Array::from(&vk[..]).into())?;
         set_prop(&obj, "k", &JsValue::from(u32::from(k)))?;
         Ok(obj.into())
+    }
+
+    #[wasm_bindgen(js_name = "proveTx")]
+    pub fn prove_tx(&self, unproven_tx_bytes: &[u8]) -> Result<JsValue, JsError> {
+        let proven = tx::prove_tx(&self.inner, unproven_tx_bytes).map_err(to_js_err)?;
+        let obj = Object::new();
+        set_prop(
+            &obj,
+            "txBytes",
+            &Uint8Array::from(&proven.tx_bytes[..]).into(),
+        )?;
+        set_prop(
+            &obj,
+            "txHash",
+            &Uint8Array::from(&proven.tx_hash[..]).into(),
+        )?;
+        Ok(obj.into())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Midnight Ledger v9 Transactions & Local Ledger
+// ---------------------------------------------------------------------------
+
+#[wasm_bindgen(js_name = "buildDeployTx")]
+pub fn build_deploy_tx(
+    network_id: &str,
+    initial_state_bytes: &[u8],
+    op_names: Array,
+    op_verifier_keys: Array,
+    ttl_secs: u64,
+) -> Result<JsValue, JsError> {
+    if op_names.length() != op_verifier_keys.length() {
+        return Err(JsError::new(
+            "opNames and opVerifierKeys must have equal length",
+        ));
+    }
+    let mut ops = Vec::with_capacity(op_names.length() as usize);
+    for i in 0..op_names.length() {
+        let name = op_names
+            .get(i)
+            .as_string()
+            .ok_or_else(|| JsError::new("expected string in opNames"))?;
+        let vk: Uint8Array = op_verifier_keys
+            .get(i)
+            .dyn_into()
+            .map_err(|_| JsError::new("expected Uint8Array in opVerifierKeys"))?;
+        ops.push((name, vk.to_vec()));
+    }
+    let built =
+        tx::build_deploy_tx(network_id, initial_state_bytes, &ops, ttl_secs).map_err(to_js_err)?;
+    let obj = Object::new();
+    set_prop(
+        &obj,
+        "contractAddress",
+        &Uint8Array::from(&built.contract_address[..]).into(),
+    )?;
+    set_prop(
+        &obj,
+        "txBytes",
+        &Uint8Array::from(&built.tx_bytes[..]).into(),
+    )?;
+    set_prop(&obj, "txHash", &Uint8Array::from(&built.tx_hash[..]).into())?;
+    Ok(obj.into())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen(js_name = "buildCallTx")]
+pub fn build_call_tx(
+    network_id: String,
+    contract_address: &[u8],
+    entry_point: String,
+    contract_state_bytes: &[u8],
+    verifier_key_bytes: &[u8],
+    verified_ops_json: &str,
+    input_json: Option<String>,
+    output_json: Option<String>,
+    private_transcript_outputs_json: Option<String>,
+    comm_comm_rand: Option<Vec<u8>>,
+    key_location: String,
+    ttl_secs: u64,
+) -> Result<Uint8Array, JsError> {
+    let empty_aligned = || AlignedValue {
+        value: Default::default(),
+        alignment: <()>::alignment(),
+    };
+    let arg_in: AlignedValue = match input_json {
+        Some(s) => serde_json::from_str(&s)
+            .map_err(|e| JsError::new(&format!("invalid inputJson: {e}")))?,
+        None => empty_aligned(),
+    };
+    let arg_out: AlignedValue = match output_json {
+        Some(s) => serde_json::from_str(&s)
+            .map_err(|e| JsError::new(&format!("invalid outputJson: {e}")))?,
+        None => empty_aligned(),
+    };
+    let private_outputs: Vec<AlignedValue> = match private_transcript_outputs_json {
+        Some(s) => serde_json::from_str(&s)
+            .map_err(|e| JsError::new(&format!("invalid privateTranscriptOutputsJson: {e}")))?,
+        None => Vec::new(),
+    };
+    let verified_ops: Vec<VerifyOp> = serde_json::from_str(verified_ops_json)
+        .map_err(|e| JsError::new(&format!("invalid verifiedOpsJson: {e}")))?;
+    let rand = match comm_comm_rand {
+        Some(b) => crypto::fr_from_le_bytes(&b).map_err(to_js_err)?,
+        None => crypto::sample_communication_commitment_randomness(),
+    };
+    let addr = to_32_bytes(contract_address, "contractAddress")?;
+    let bytes = tx::build_call_tx(&CallTxInput {
+        network_id,
+        contract_address: addr,
+        entry_point,
+        contract_state_bytes: contract_state_bytes.to_vec(),
+        verifier_key_bytes: verifier_key_bytes.to_vec(),
+        verified_ops,
+        input: arg_in,
+        output: arg_out,
+        private_transcript_outputs: private_outputs,
+        comm_comm_rand: rand,
+        key_location,
+        ttl_secs,
+    })
+    .map_err(to_js_err)?;
+    Ok(Uint8Array::from(&bytes[..]))
+}
+
+#[wasm_bindgen(js_name = "txHash")]
+pub fn tx_hash(sealed_tx_bytes: &[u8]) -> Result<Uint8Array, JsError> {
+    let hash = tx::tx_hash(sealed_tx_bytes).map_err(to_js_err)?;
+    Ok(Uint8Array::from(&hash[..]))
+}
+
+/// In-memory Midnight v9 `LedgerState` handle for zero-Docker transaction verification & execution.
+#[wasm_bindgen]
+pub struct LocalLedgerHandle {
+    inner: LocalLedger,
+}
+
+#[wasm_bindgen]
+impl LocalLedgerHandle {
+    #[wasm_bindgen(constructor)]
+    pub fn new(network_id: String) -> Self {
+        Self {
+            inner: LocalLedger::new(network_id),
+        }
+    }
+
+    #[wasm_bindgen(js_name = "applyTx")]
+    pub fn apply_tx(
+        &self,
+        sealed_tx_bytes: &[u8],
+        now_secs: u64,
+        verify_proofs: bool,
+        enforce_balancing: bool,
+    ) -> Result<JsValue, JsError> {
+        let res = self
+            .inner
+            .apply_tx(sealed_tx_bytes, now_secs, verify_proofs, enforce_balancing)
+            .map_err(to_js_err)?;
+        let obj = Object::new();
+        set_prop(&obj, "txHash", &Uint8Array::from(&res.tx_hash[..]).into())?;
+        set_prop(&obj, "status", &JsValue::from_str(res.status.as_str()))?;
+        if let Some(err) = res.error {
+            set_prop(&obj, "error", &JsValue::from_str(&err))?;
+        }
+        Ok(obj.into())
+    }
+
+    #[wasm_bindgen(js_name = "contractStateBytes")]
+    pub fn contract_state_bytes(
+        &self,
+        contract_address: &[u8],
+    ) -> Result<Option<Uint8Array>, JsError> {
+        let addr = to_32_bytes(contract_address, "contractAddress")?;
+        let state = self.inner.contract_state_bytes(addr).map_err(to_js_err)?;
+        Ok(state.map(|b| Uint8Array::from(&b[..])))
     }
 }

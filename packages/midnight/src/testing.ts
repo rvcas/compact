@@ -21,15 +21,16 @@
  */
 
 import {
+  StateValue,
   buildProofPreimage,
   createCircuitContext,
   type CircuitContext,
   type CircuitResults,
   type ConstructorContext,
   type ConstructorResult,
-  type StateValue,
 } from "./compact.js";
 import { getDefaultEngine, type GasSummary, type MidnightEngine } from "./engine.js";
+import { bytesToHex, hexToBytes, type FinalizedTxData, type NetworkProvider } from "./providers.js";
 
 /** Minimal structural shape of a `compact build`-generated `Contract` class. */
 export interface CompiledContract<PS, W, C extends Record<string, (...args: never[]) => unknown>> {
@@ -156,6 +157,94 @@ export function createContractSimulator<
 
     check(preimageBytes: Uint8Array, irBytes: Uint8Array): Array<number | null> {
       return engine.checkPreimage(preimageBytes, irBytes);
+    },
+  };
+}
+
+/** Options for `createLocalNetwork(...)`. */
+export interface LocalNetworkOptions {
+  readonly networkId?: string;
+  /** Verify Halo2 proofs against Midnight's embedded `PARAMS_VERIFIER` (set `false` when using `unsafeTestParams`). */
+  readonly verifyProofs?: boolean;
+  /** Enforce Dust/Zswap fee balancing (defaults to `false` for zero-wallet local dev). */
+  readonly enforceBalancing?: boolean;
+  /** Initial block timestamp in UNIX seconds (defaults to `Math.floor(Date.now() / 1000)`). */
+  readonly startTimeSecs?: bigint;
+  readonly engine?: MidnightEngine;
+}
+
+/** In-memory Midnight v9 `LedgerState` implementing `NetworkProvider` (`PublicDataProvider & MidnightProvider`). */
+export interface LocalNetwork extends NetworkProvider {
+  readonly networkId: string;
+  /** Advance the simulated block timestamp by `deltaSecs`. */
+  advanceTime(deltaSecs: bigint): void;
+  /** Return the current simulated block height. */
+  blockHeight(): bigint;
+  /** Read a contract's current on-chain `StateValue` directly. */
+  getContractState(address: string | Uint8Array): StateValue | null;
+}
+
+/**
+ * Create a zero-Docker, in-memory Midnight v9 ledger network (`LedgerState<InMemoryDB>`)
+ * implementing `PublicDataProvider & MidnightProvider` so `deployContract` / `connectContract`
+ * can submit and apply real deploy + proven call transactions locally.
+ */
+export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetwork {
+  const engine = options.engine ?? getDefaultEngine();
+  const networkId = options.networkId ?? "undeployed";
+  const verifyProofs = options.verifyProofs ?? false;
+  const enforceBalancing = options.enforceBalancing ?? false;
+  const ledger = engine.createLocalLedger(networkId);
+  const finalizedTxs = new Map<string, FinalizedTxData>();
+
+  let nowSecs = options.startTimeSecs ?? BigInt(Math.floor(Date.now() / 1000));
+  let height = 0n;
+
+  return {
+    networkId,
+
+    advanceTime(deltaSecs: bigint): void {
+      nowSecs += deltaSecs;
+    },
+
+    blockHeight(): bigint {
+      return height;
+    },
+
+    getContractState(address: string | Uint8Array): StateValue | null {
+      const addrBytes = address instanceof Uint8Array ? address : hexToBytes(address);
+      const raw = ledger.contractStateBytes(addrBytes);
+      return raw ? new StateValue(raw, engine) : null;
+    },
+
+    async submitTx(txBytes: Uint8Array): Promise<string> {
+      const res = ledger.applyTx(txBytes, nowSecs, verifyProofs, enforceBalancing);
+      const txHash = bytesToHex(res.txHash);
+      height += 1n;
+      const blockHash = height.toString(16).padStart(64, "0");
+      finalizedTxs.set(txHash, {
+        txHash,
+        blockHeight: height,
+        blockHash,
+        status: res.status,
+      });
+      if (res.status === "fail") {
+        throw new Error(`LocalLedger transaction ${txHash} failed: ${res.error ?? "unknown"}`);
+      }
+      return txHash;
+    },
+
+    async queryContractState(contractAddress: string): Promise<Uint8Array | null> {
+      return ledger.contractStateBytes(hexToBytes(contractAddress));
+    },
+
+    async watchForTxData(txHash: string): Promise<FinalizedTxData> {
+      const clean = txHash.startsWith("0x") ? txHash.slice(2) : txHash;
+      const data = finalizedTxs.get(clean);
+      if (!data) {
+        throw new Error(`Transaction ${txHash} not found in LocalNetwork`);
+      }
+      return data;
     },
   };
 }

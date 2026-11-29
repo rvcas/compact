@@ -21,14 +21,35 @@
 import initWasmModule, * as wasm from "@rvcas/midnight-wasm";
 
 import type {
+  BuildCallTxInput,
   BuildPreimageInput,
+  BuiltDeployTx,
   CompiledKeys,
+  DeployOperation,
   EcPoint,
+  LocalApplyResult,
+  LocalLedgerEngine,
   MidnightEngine,
   ProveResult,
+  ProvenTx,
   VmQueryResult,
 } from "./engine.js";
-import type { ProofProvider, ProvingKeyMaterial, ZKConfigProvider } from "./providers.js";
+import {
+  createFetchZkConfigProvider,
+  createManifestZkConfigProvider,
+  extractArtifactManifest,
+  fetchBytesFromUrl,
+  isZkConfigProvider,
+  resolveParamsFetcher,
+  type ParamsFetcher,
+  type ProverHandle,
+  type ProverOptions,
+  type ProverSource,
+  type ProvingKeyMaterial,
+  type ZKConfigProvider,
+} from "./providers.js";
+
+export { createFetchZkConfigProvider, type ParamsFetcher };
 
 async function loadWasmOnce(): Promise<void> {
   // In Node.js (e.g. Vitest or SSR tests importing `@rvcas/midnight/wasm` explicitly),
@@ -160,77 +181,170 @@ export const wasmEngine: MidnightEngine = {
   ): boolean {
     return wasm.verifyProofWithParams(proofBytes, vkBytes, publicInputs, paramsBytes);
   },
+  buildDeployTx(
+    networkId: string,
+    initialStateBytes: Uint8Array,
+    operations: DeployOperation[],
+    ttlSecs: bigint,
+  ): BuiltDeployTx {
+    return wasm.buildDeployTx(
+      networkId,
+      initialStateBytes,
+      operations.map((op) => op.name),
+      operations.map((op) => op.verifierKey),
+      ttlSecs,
+    ) as BuiltDeployTx;
+  },
+  buildCallTx(input: BuildCallTxInput): Uint8Array {
+    return wasm.buildCallTx(
+      input.networkId,
+      input.contractAddress,
+      input.entryPoint,
+      input.contractStateBytes,
+      input.verifierKeyBytes,
+      input.verifiedOpsJson,
+      input.inputJson,
+      input.outputJson,
+      input.privateTranscriptOutputsJson,
+      input.commCommRand,
+      input.keyLocation,
+      input.ttlSecs,
+    );
+  },
+  txHash(sealedTxBytes: Uint8Array): Uint8Array {
+    return wasm.txHash(sealedTxBytes);
+  },
+  createLocalLedger(networkId: string): LocalLedgerEngine {
+    const ledger = new wasm.LocalLedgerHandle(networkId);
+    return {
+      applyTx(
+        sealedTxBytes: Uint8Array,
+        nowSecs: bigint,
+        verifyProofs: boolean,
+        enforceBalancing: boolean,
+      ): LocalApplyResult {
+        return ledger.applyTx(
+          sealedTxBytes,
+          nowSecs,
+          verifyProofs,
+          enforceBalancing,
+        ) as LocalApplyResult;
+      },
+      contractStateBytes(contractAddress: Uint8Array): Uint8Array | null {
+        return ledger.contractStateBytes(contractAddress) ?? null;
+      },
+    };
+  },
 };
 
-/**
- * Browser-safe `ZKConfigProvider` fetching `zkir/<circuit>.bzkir` and
- * `keys/<circuit>.{prover,verifier}` over HTTP(S).
- */
-export function createFetchZkConfigProvider(baseUrl: string): ZKConfigProvider {
-  const root = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
-
-  async function fetchBytes(relPath: string): Promise<Uint8Array> {
-    const res = await fetch(`${root}/${relPath}`);
-    if (!res.ok) {
-      throw new Error(`Failed to fetch ZK artifact ${relPath}: HTTP ${res.status}`);
-    }
-    return new Uint8Array(await res.arrayBuffer());
-  }
-
-  const getProverKey = (circuitId: string): Promise<Uint8Array> =>
-    fetchBytes(`keys/${circuitId}.prover`);
-
-  const getVerifierKey = (circuitId: string): Promise<Uint8Array> =>
-    fetchBytes(`keys/${circuitId}.verifier`);
-
-  const getIr = (circuitId: string): Promise<Uint8Array> => fetchBytes(`zkir/${circuitId}.bzkir`);
-
-  const getZkConfig = async (circuitId: string): Promise<ProvingKeyMaterial> => {
-    const [proverKey, verifierKey, ir] = await Promise.all([
-      getProverKey(circuitId),
-      getVerifierKey(circuitId),
-      getIr(circuitId),
-    ]);
-    return { proverKey, verifierKey, ir };
-  };
-
-  return { getZkConfig, getProverKey, getVerifierKey, getIr };
+/** Options for `createWasmProver`. */
+export interface WasmProverOptions extends ProverOptions {
+  /** @deprecated Prefer `params` (accepts base URL or `(k) => Promise<Uint8Array>`). */
+  readonly paramsFetcher?: ParamsFetcher;
 }
 
-/** Optional fetcher for KZG SRS bytes (`bls_midnight_2p{k}`) used by the WASM prover. */
-export type ParamsFetcher = (k: number) => Promise<Uint8Array>;
+/** Resolve any `ProverSource` into a browser/edge `ZKConfigProvider` (fetch or manifest). */
+export function resolveBrowserZkConfigProvider(source: ProverSource): ZKConfigProvider {
+  if (isZkConfigProvider(source)) return source;
+  const manifest = extractArtifactManifest(source);
+  if (manifest) return createManifestZkConfigProvider(manifest, fetchBytesFromUrl);
+  return createFetchZkConfigProvider(source);
+}
 
 /**
  * Embedded WASM Halo2 `ProofProvider` backed by `midnight-wasm`.
  *
- * Preloads KZG SRS params on demand via `paramsFetcher` (or explicit `insertParams(k, bytes)`).
+ * Accepts a base URL string/URL, a compiled contract's `artifacts` manifest (supports
+ * Vite/Next/Cloudflare hashed static assets), or a custom `ZKConfigProvider`.
  */
 export function createWasmProver(
-  zkConfigProvider: ZKConfigProvider,
-  paramsFetcher?: ParamsFetcher,
-): ProofProvider & {
-  insertParams(k: number, rawBytes: Uint8Array): void;
-} {
-  const handle = new wasm.WasmProverHandle();
-  const loadedKs = new Set<number>();
+  source: ProverSource,
+  optionsOrFetcher?: ParamsFetcher | WasmProverOptions,
+): ProverHandle {
+  const zkConfigProvider = resolveBrowserZkConfigProvider(source);
+  const opts: WasmProverOptions =
+    typeof optionsOrFetcher === "function"
+      ? { params: optionsOrFetcher }
+      : (optionsOrFetcher ?? {});
+  const paramsFetcher = resolveParamsFetcher(opts.params ?? opts.paramsFetcher, fetchBytesFromUrl);
 
-  async function ensureParams(irBytes: Uint8Array): Promise<void> {
+  const handle = new wasm.WasmProverHandle();
+  const loadedParams = new Map<number, Uint8Array>();
+  const registeredKeys = new Map<string, ProvingKeyMaterial>();
+
+  async function ensureParams(irBytes: Uint8Array): Promise<Uint8Array | undefined> {
     const k = wasm.irK(irBytes);
-    if (loadedKs.has(k)) return;
-    if (!paramsFetcher) return;
-    const raw = await paramsFetcher(k);
-    handle.insertParams(k, raw);
-    loadedKs.add(k);
+    const cached = loadedParams.get(k);
+    if (cached) return cached;
+    if (paramsFetcher) {
+      const raw = await paramsFetcher(k);
+      handle.insertParams(k, raw);
+      loadedParams.set(k, raw);
+      return raw;
+    }
+    if (opts.unsafeTestParams) {
+      const raw = wasm.generateUnsafeTestParams(k);
+      handle.insertParams(k, raw);
+      loadedParams.set(k, raw);
+      return raw;
+    }
+    return undefined;
+  }
+
+  async function resolveMaterial(circuitId: string): Promise<ProvingKeyMaterial> {
+    const cached = registeredKeys.get(circuitId);
+    if (cached) {
+      await ensureParams(cached.ir);
+      return cached;
+    }
+
+    if (!opts.unsafeTestParams) {
+      const mat = await zkConfigProvider.getZkConfig(circuitId);
+      await ensureParams(mat.ir);
+      return mat;
+    }
+
+    const ir = await zkConfigProvider.getIr(circuitId);
+    await ensureParams(ir);
+    const compiled = handle.compileKeys(ir) as CompiledKeys;
+    const material: ProvingKeyMaterial = {
+      proverKey: compiled.proverKey,
+      verifierKey: compiled.verifierKey,
+      ir,
+    };
+    registeredKeys.set(circuitId, material);
+    return material;
   }
 
   return {
     insertParams(k: number, rawBytes: Uint8Array): void {
       handle.insertParams(k, rawBytes);
-      loadedKs.add(k);
+      loadedParams.set(k, rawBytes);
+    },
+
+    registerKeys(circuitId: string, material: ProvingKeyMaterial): void {
+      registeredKeys.set(circuitId, material);
+      handle.registerKey(circuitId, material.proverKey, material.verifierKey, material.ir);
+    },
+
+    async getVerifierKey(circuitId: string): Promise<Uint8Array> {
+      const material = await resolveMaterial(circuitId);
+      return material.verifierKey;
+    },
+
+    async proveTx(
+      unprovenTxBytes: Uint8Array,
+      circuitIds: readonly string[] = [],
+    ): Promise<ProvenTx> {
+      for (const id of circuitIds) {
+        const mat = await resolveMaterial(id);
+        handle.registerKey(id, mat.proverKey, mat.verifierKey, mat.ir);
+      }
+      return handle.proveTx(unprovenTxBytes) as ProvenTx;
     },
 
     async check(preimageBytes: Uint8Array, circuitId: string): Promise<Array<number | null>> {
-      const ir = await zkConfigProvider.getIr(circuitId);
+      const ir = registeredKeys.get(circuitId)?.ir ?? (await zkConfigProvider.getIr(circuitId));
       return wasmEngine.checkPreimage(preimageBytes, ir);
     },
 
@@ -239,8 +353,7 @@ export function createWasmProver(
       circuitId: string,
       overwriteBindingInput?: Uint8Array,
     ): Promise<ProveResult> {
-      const { proverKey, ir } = await zkConfigProvider.getZkConfig(circuitId);
-      await ensureParams(ir);
+      const { proverKey, ir } = await resolveMaterial(circuitId);
       const res = handle.proveWithMaterial(
         preimageBytes,
         proverKey,
@@ -259,7 +372,15 @@ export function createWasmProver(
       circuitId: string,
       publicInputs: Uint8Array[],
     ): Promise<boolean> {
-      const vk = await zkConfigProvider.getVerifierKey(circuitId);
+      const material = registeredKeys.get(circuitId);
+      const vk = material ? material.verifierKey : await zkConfigProvider.getVerifierKey(circuitId);
+      if (loadedParams.size > 0) {
+        const ir = material ? material.ir : await zkConfigProvider.getIr(circuitId);
+        const params = loadedParams.get(wasm.irK(ir));
+        if (params) {
+          return wasmEngine.verifyProofWithParams(proofBytes, vk, publicInputs, params);
+        }
+      }
       return wasmEngine.verifyProof(proofBytes, vk, publicInputs);
     },
 

@@ -22,10 +22,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 hex.workspace = true
 midnight-base-crypto.workspace = true
 midnight-coin-structure.workspace = true
 midnight-curves.workspace = true
+midnight-ledger-v9 = { workspace = true, features = ["proving"] }
 midnight-onchain-runtime.workspace = true
 midnight-proofs.workspace = true
 midnight-serialize.workspace = true

@@ -15,8 +15,18 @@
   "sideEffects": false,
   "exports": {
     ".": {
-      "types": "./dist/index.d.mts",
-      "default": "./dist/index.mjs"
+      "browser": {
+        "types": "./dist/index-wasm.d.mts",
+        "default": "./dist/index-wasm.mjs"
+      },
+      "node": {
+        "types": "./dist/index-node.d.mts",
+        "default": "./dist/index-node.mjs"
+      },
+      "default": {
+        "types": "./dist/index-wasm.d.mts",
+        "default": "./dist/index-wasm.mjs"
+      }
     },
     "./compact": {
       "browser": {
@@ -41,8 +51,18 @@
       "default": "./dist/wasm.mjs"
     },
     "./testing": {
-      "types": "./dist/testing.d.mts",
-      "default": "./dist/testing.mjs"
+      "browser": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing-wasm.mjs"
+      },
+      "node": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing-node.mjs"
+      },
+      "default": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing-wasm.mjs"
+      }
     },
     "./vite": {
       "types": "./dist/vite.d.mts",

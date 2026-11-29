@@ -20,17 +20,36 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import * as native from "@rvcas/midnight-native";
 
 import type {
+  BuildCallTxInput,
   BuildPreimageInput,
+  BuiltDeployTx,
   CompiledKeys,
+  DeployOperation,
   EcPoint,
+  LocalApplyResult,
+  LocalLedgerEngine,
   MidnightEngine,
   ProveResult,
+  ProvenTx,
   VmQueryResult,
 } from "./engine.js";
-import type { ProofProvider, ProvingKeyMaterial, ZKConfigProvider } from "./providers.js";
+import {
+  createFetchZkConfigProvider,
+  createManifestZkConfigProvider,
+  extractArtifactManifest,
+  fetchBytesFromUrl,
+  isZkConfigProvider,
+  resolveParamsFetcher,
+  type ProverHandle,
+  type ProverOptions,
+  type ProverSource,
+  type ProvingKeyMaterial,
+  type ZKConfigProvider,
+} from "./providers.js";
 
 /** Native Rust (`napi-rs`) implementation of `MidnightEngine` for Node.js. */
 export const nativeEngine: MidnightEngine = {
@@ -123,6 +142,41 @@ export const nativeEngine: MidnightEngine = {
   ): boolean {
     return native.verifyProofWithParams(proofBytes, vkBytes, publicInputs, paramsBytes);
   },
+  buildDeployTx(
+    networkId: string,
+    initialStateBytes: Uint8Array,
+    operations: DeployOperation[],
+    ttlSecs: bigint,
+  ): BuiltDeployTx {
+    return native.buildDeployTx(networkId, initialStateBytes, operations, ttlSecs);
+  },
+  buildCallTx(input: BuildCallTxInput): Uint8Array {
+    return native.buildCallTx(input);
+  },
+  txHash(sealedTxBytes: Uint8Array): Uint8Array {
+    return native.txHash(sealedTxBytes);
+  },
+  createLocalLedger(networkId: string): LocalLedgerEngine {
+    const ledger = new native.LocalLedgerHandle(networkId);
+    return {
+      applyTx(
+        sealedTxBytes: Uint8Array,
+        nowSecs: bigint,
+        verifyProofs: boolean,
+        enforceBalancing: boolean,
+      ): LocalApplyResult {
+        const res = ledger.applyTx(sealedTxBytes, nowSecs, verifyProofs, enforceBalancing);
+        return {
+          txHash: res.txHash,
+          status: res.status as LocalApplyResult["status"],
+          error: res.error ?? undefined,
+        };
+      },
+      contractStateBytes(contractAddress: Uint8Array): Uint8Array | null {
+        return ledger.contractStateBytes(contractAddress) ?? null;
+      },
+    };
+  },
 };
 
 /**
@@ -151,24 +205,132 @@ export function createFsZkConfigProvider(buildDir: string): ZKConfigProvider {
   return { getZkConfig, getProverKey, getVerifierKey, getIr };
 }
 
+/** Load a single artifact asset in Node.js (supports `file://`, local paths, and `http(s)://`). */
+async function loadNodeAsset(ref: string | URL): Promise<Uint8Array> {
+  if (ref instanceof URL) {
+    if (ref.protocol === "file:") {
+      return new Uint8Array(await readFile(fileURLToPath(ref)));
+    }
+    return fetchBytesFromUrl(ref);
+  }
+  if (ref.startsWith("http://") || ref.startsWith("https://")) {
+    return fetchBytesFromUrl(ref);
+  }
+  if (ref.startsWith("file://")) {
+    return new Uint8Array(await readFile(fileURLToPath(ref)));
+  }
+  return new Uint8Array(await readFile(ref));
+}
+
+/** Resolve any `ProverSource` into a `ZKConfigProvider` suitable for Node.js (disk, `file://`, HTTP, or manifest). */
+export function resolveNodeZkConfigProvider(source: ProverSource): ZKConfigProvider {
+  if (isZkConfigProvider(source)) return source;
+  const manifest = extractArtifactManifest(source);
+  if (manifest) return createManifestZkConfigProvider(manifest, loadNodeAsset);
+  if (source instanceof URL) {
+    return source.protocol === "file:"
+      ? createFsZkConfigProvider(fileURLToPath(source))
+      : createFetchZkConfigProvider(source);
+  }
+  if (source.startsWith("http://") || source.startsWith("https://")) {
+    return createFetchZkConfigProvider(source);
+  }
+  if (source.startsWith("file://")) {
+    return createFsZkConfigProvider(fileURLToPath(source));
+  }
+  return createFsZkConfigProvider(source);
+}
+
+/** Alias for `ProverOptions`. */
+export type NativeProverOptions = ProverOptions;
+
 /**
  * Embedded native multi-core Halo2 `ProofProvider` backed by `midnight-napi`.
  *
+ * Accepts a local build directory, an `http(s)://` or `file://` URL, a compiled contract's
+ * `artifacts` manifest (or contract module), or a custom `ZKConfigProvider`.
  * Runs Halo2 proving off the JS event loop via libuv worker threads with zero-copy SRS caching —
  * zero Docker proof server required.
  */
-export function createNativeProver(zkConfigProvider: ZKConfigProvider): ProofProvider & {
-  insertParams(k: number, rawBytes: Uint8Array): void;
-} {
+export function createNativeProver(
+  source: ProverSource,
+  options: ProverOptions = {},
+): ProverHandle {
+  const zkConfigProvider = resolveNodeZkConfigProvider(source);
+  const paramsFetcher = resolveParamsFetcher(options.params, loadNodeAsset);
   const handle = new native.NativeProverHandle();
+  const customParams = new Map<number, Uint8Array>();
+  const registeredKeys = new Map<string, ProvingKeyMaterial>();
+
+  async function ensureParams(k: number): Promise<void> {
+    if (customParams.has(k)) return;
+    if (paramsFetcher) {
+      const raw = await paramsFetcher(k);
+      handle.insertParams(k, raw);
+      customParams.set(k, raw);
+      return;
+    }
+    if (options.unsafeTestParams) {
+      const raw = native.generateUnsafeTestParams(k);
+      handle.insertParams(k, raw);
+      customParams.set(k, raw);
+    }
+  }
+
+  async function resolveMaterial(circuitId: string): Promise<ProvingKeyMaterial> {
+    const cached = registeredKeys.get(circuitId);
+    if (cached) {
+      await ensureParams(native.irK(cached.ir));
+      return cached;
+    }
+
+    if (!options.unsafeTestParams) {
+      const mat = await zkConfigProvider.getZkConfig(circuitId);
+      await ensureParams(native.irK(mat.ir));
+      return mat;
+    }
+
+    const ir = await zkConfigProvider.getIr(circuitId);
+    await ensureParams(native.irK(ir));
+    const compiled = await handle.compileKeys(ir);
+    const material: ProvingKeyMaterial = {
+      proverKey: compiled.proverKey,
+      verifierKey: compiled.verifierKey,
+      ir,
+    };
+    registeredKeys.set(circuitId, material);
+    return material;
+  }
 
   return {
     insertParams(k: number, rawBytes: Uint8Array): void {
       handle.insertParams(k, rawBytes);
+      customParams.set(k, rawBytes);
+    },
+
+    registerKeys(circuitId: string, material: ProvingKeyMaterial): void {
+      registeredKeys.set(circuitId, material);
+      handle.registerKey(circuitId, material.proverKey, material.verifierKey, material.ir);
+    },
+
+    async getVerifierKey(circuitId: string): Promise<Uint8Array> {
+      const material = await resolveMaterial(circuitId);
+      return material.verifierKey;
+    },
+
+    async proveTx(
+      unprovenTxBytes: Uint8Array,
+      circuitIds: readonly string[] = [],
+    ): Promise<ProvenTx> {
+      for (const id of circuitIds) {
+        const mat = await resolveMaterial(id);
+        handle.registerKey(id, mat.proverKey, mat.verifierKey, mat.ir);
+      }
+      return handle.proveTx(unprovenTxBytes);
     },
 
     async check(preimageBytes: Uint8Array, circuitId: string): Promise<Array<number | null>> {
-      const ir = await zkConfigProvider.getIr(circuitId);
+      const ir = registeredKeys.get(circuitId)?.ir ?? (await zkConfigProvider.getIr(circuitId));
       return native.checkPreimage(preimageBytes, ir).map((v) => v ?? null);
     },
 
@@ -177,7 +339,7 @@ export function createNativeProver(zkConfigProvider: ZKConfigProvider): ProofPro
       circuitId: string,
       overwriteBindingInput?: Uint8Array,
     ): Promise<ProveResult> {
-      const { proverKey, ir } = await zkConfigProvider.getZkConfig(circuitId);
+      const { proverKey, ir } = await resolveMaterial(circuitId);
       const res = await handle.proveWithMaterial(
         preimageBytes,
         proverKey,
@@ -196,11 +358,20 @@ export function createNativeProver(zkConfigProvider: ZKConfigProvider): ProofPro
       circuitId: string,
       publicInputs: Uint8Array[],
     ): Promise<boolean> {
-      const vk = await zkConfigProvider.getVerifierKey(circuitId);
+      const material = registeredKeys.get(circuitId);
+      const vk = material ? material.verifierKey : await zkConfigProvider.getVerifierKey(circuitId);
+      if (customParams.size > 0) {
+        const ir = material ? material.ir : await zkConfigProvider.getIr(circuitId);
+        const params = customParams.get(native.irK(ir));
+        if (params) {
+          return native.verifyProofWithParams(proofBytes, vk, publicInputs, params);
+        }
+      }
       return native.verifyProof(proofBytes, vk, publicInputs);
     },
 
     async compileKeys(irBytes: Uint8Array): Promise<CompiledKeys> {
+      await ensureParams(native.irK(irBytes));
       return handle.compileKeys(irBytes);
     },
   };
