@@ -1158,13 +1158,6 @@ function forbiddenCalleeWitnesses(calleeAddress: string, circuitId: string): obj
   );
 }
 
-function sampleFieldElement(): bigint {
-  // 512 random bits reduced mod r: bias below 2^-250.
-  const bytes = new Uint8Array(64);
-  globalThis.crypto.getRandomValues(bytes);
-  return leBytesToBigInt(bytes) % (MAX_FIELD + 1n);
-}
-
 /**
  * Run `circuitId` on another contract (emitted for `contractRef.circuit(args)`). The callee gets
  * its own context with `kernel.caller` set; its output and the commitment rand are appended to
@@ -1235,7 +1228,8 @@ export async function callContract<PS>(
 
   const finalState = calleeContext.currentState;
   session.callees.set(hex, { contract: callee.contract, state: finalState });
-  const ccRand = sampleFieldElement();
+  const commCommRand = context.engine.sampleCommCommRand();
+  const ccRand = leBytesToBigInt(commCommRand);
   context.contractCalls.push({
     record: {
       address,
@@ -1244,7 +1238,7 @@ export async function callContract<PS>(
       initialState: callee.state,
       finalState,
       proofData: calleeContext.proofData,
-      commCommRand: bigIntToLeBytes(ccRand, 32),
+      commCommRand,
     },
     callees: calleeContext.contractCalls,
   });

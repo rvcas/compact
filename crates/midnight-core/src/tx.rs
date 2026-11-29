@@ -306,7 +306,8 @@ fn pre_partition_call(
     })
 }
 
-/// Set each claimed callee's `kernel.caller` the way the ledger will (calls run in pre-order).
+/// Set each callee's `kernel.caller` the way the ledger will: to the first call claiming it.
+/// Calls run in pre-order, so a callee's caller is set before its own transcript runs.
 fn assign_callers(calls: &mut [PrePartitionContractCall<InMemoryDB>]) -> Result<(), MidnightError> {
     if calls.len() < 2 {
         return Ok(());
@@ -337,8 +338,11 @@ fn assign_callers(calls: &mut [PrePartitionContractCall<InMemoryDB>]) -> Result<
         let caller = PublicAddress::Contract(calls[i].address);
         for claim in run.context.effects.claimed_contract_calls.iter() {
             let (_seq, addr, ep_hash, comm) = claim.into_inner();
-            if let Some(j) = keys.iter().position(|key| *key == (addr, ep_hash, comm)) {
-                calls[j].pre_transcript.context.call_context.caller = Some(caller);
+            for (key, call) in keys.iter().zip(calls.iter_mut()) {
+                let ctx = &mut call.pre_transcript.context.call_context;
+                if *key == (addr, ep_hash, comm) && ctx.caller.is_none() {
+                    ctx.caller = Some(caller);
+                }
             }
         }
     }
