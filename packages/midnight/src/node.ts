@@ -147,6 +147,12 @@ export const nativeEngine: MidnightEngine = {
   generateUnsafeTestParams(k: number): Uint8Array {
     return native.generateUnsafeTestParams(k);
   },
+  generateTestSrs(maxK: number): Uint8Array {
+    return native.generateTestSrs(maxK);
+  },
+  downsizeTestSrs(srs: Uint8Array, k: number): Uint8Array {
+    return native.downsizeTestSrs(srs, k);
+  },
   verifyProofWithParams(
     proofBytes: Uint8Array,
     vkBytes: Uint8Array,
@@ -177,8 +183,9 @@ export const nativeEngine: MidnightEngine = {
         nowSecs: bigint,
         verifyProofs: boolean,
         enforceBalancing: boolean,
+        testSrs?: Uint8Array,
       ): LocalApplyResult {
-        const res = ledger.applyTx(sealedTxBytes, nowSecs, verifyProofs, enforceBalancing);
+        const res = ledger.applyTx(sealedTxBytes, nowSecs, verifyProofs, enforceBalancing, testSrs);
         return {
           txHash: res.txHash,
           status: res.status as LocalApplyResult["status"],

@@ -24,12 +24,14 @@ import {
   createContractSimulator as baseCreateContractSimulator,
   createLocalNetwork as baseCreateLocalNetwork,
   createSimulatedContracts,
+  createTestSrs as baseCreateTestSrs,
   type CompiledContract,
   type ContractSimulator,
   type LocalNetwork,
   type LocalNetworkOptions,
   type SimulatedContracts,
   type SimulationCallResult,
+  type TestSrs,
 } from "./testing.js";
 import type { CircuitContext, CircuitResults, StateValue } from "./compact.js";
 import type { MidnightEngine } from "./engine.js";
@@ -43,11 +45,17 @@ export type {
   LocalNetworkOptions,
   SimulatedContracts,
   SimulationCallResult,
+  TestSrs,
 };
 
 /** Create a zero-Docker in-memory Midnight v9 ledger network backed by native `napi-rs`. */
 export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetwork {
   return baseCreateLocalNetwork({ ...options, engine: options.engine ?? nativeEngine });
+}
+
+/** Generate an insecure throwaway test SRS using the native `napi-rs` engine (tests only). */
+export function createTestSrs(maxK: number): TestSrs {
+  return baseCreateTestSrs(maxK, nativeEngine);
 }
 
 /** Create an in-memory simulator backed by the native Node.js engine by default. */

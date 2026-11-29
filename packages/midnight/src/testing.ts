@@ -35,7 +35,13 @@ import {
   type ContractResolver,
 } from "./compact.js";
 import { getDefaultEngine, type GasSummary, type MidnightEngine } from "./engine.js";
-import { bytesToHex, hexToBytes, type FinalizedTxData, type NetworkProvider } from "./providers.js";
+import {
+  bytesToHex,
+  hexToBytes,
+  type FinalizedTxData,
+  type NetworkProvider,
+  type ParamsFetcher,
+} from "./providers.js";
 
 /** Minimal structural shape of a `compact build`-generated `Contract` class. */
 export interface CompiledContract<PS, W, C extends Record<string, (...args: never[]) => unknown>> {
@@ -222,11 +228,36 @@ export async function createContractSimulator<
   };
 }
 
+/**
+ * Insecure throwaway SRS shared by a test's provers (`params`) and its LocalNetwork
+ * (`verifyProofs`), so the ledger verifies proofs offline. Tests only.
+ */
+export interface TestSrs {
+  readonly maxK: number;
+  readonly bytes: Uint8Array;
+  readonly params: ParamsFetcher;
+}
+
+/** Generate a fresh `TestSrs` for circuits up to `2^maxK` rows. */
+export function createTestSrs(maxK: number, engine: MidnightEngine = getDefaultEngine()): TestSrs {
+  const bytes = engine.generateTestSrs(maxK);
+  const byK = new Map<number, Uint8Array>();
+  return {
+    maxK,
+    bytes,
+    async params(k) {
+      const cached = byK.get(k) ?? engine.downsizeTestSrs(bytes, k);
+      byK.set(k, cached);
+      return cached;
+    },
+  };
+}
+
 /** Options for `createLocalNetwork(...)`. */
 export interface LocalNetworkOptions {
   readonly networkId?: string;
-  /** Verify Halo2 proofs against Midnight's embedded `PARAMS_VERIFIER` (set `false` when using `unsafeTestParams`). */
-  readonly verifyProofs?: boolean;
+  /** `true`: Midnight's real params; a `TestSrs`: that SRS; `false` (default): skip. */
+  readonly verifyProofs?: boolean | TestSrs;
   /** Enforce Dust/Zswap fee balancing (defaults to `false` for zero-wallet local dev). */
   readonly enforceBalancing?: boolean;
   /** Initial block timestamp in UNIX seconds (defaults to `Math.floor(Date.now() / 1000)`). */
@@ -256,6 +287,7 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
   const engine = options.engine ?? getDefaultEngine();
   const networkId = options.networkId ?? "undeployed";
   const verifyProofs = options.verifyProofs ?? false;
+  const testSrs = typeof verifyProofs === "object" ? verifyProofs.bytes : undefined;
   const enforceBalancing = options.enforceBalancing ?? false;
   const ledger = engine.createLocalLedger(networkId);
   const finalizedTxs = new Map<string, FinalizedTxData>();
@@ -282,7 +314,13 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
     },
 
     async submitTx(txBytes: Uint8Array): Promise<string> {
-      const res = ledger.applyTx(txBytes, nowSecs, verifyProofs, enforceBalancing);
+      const res = ledger.applyTx(
+        txBytes,
+        nowSecs,
+        verifyProofs === true,
+        enforceBalancing,
+        testSrs,
+      );
       const txHash = bytesToHex(res.txHash);
       height += 1n;
       const blockHash = height.toString(16).padStart(64, "0");

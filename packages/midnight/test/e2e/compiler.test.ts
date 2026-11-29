@@ -48,11 +48,14 @@ import {
   createContractSimulator as createNodeSimulator,
   createLocalNetwork as createNodeLocalNetwork,
   createSimulatedContracts as createNodeSimulatedContracts,
+  createTestSrs as createNodeTestSrs,
 } from "../../src/testing-node.js";
+import type { TestSrs } from "../../src/testing.js";
 import {
   createContractSimulator as createWasmSimulator,
   createLocalNetwork as createWasmLocalNetwork,
   createSimulatedContracts as createWasmSimulatedContracts,
+  createTestSrs as createWasmTestSrs,
 } from "../../src/testing-wasm.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -82,23 +85,44 @@ const RUNTIME_TARGETS = [
   },
 ] as const;
 
+/**
+ * Largest circuit in the LocalNetwork tests: proof_io's `hash_bytes` has 2^13 rows. Deploying
+ * builds keys for every circuit, so each test SRS must cover it.
+ */
+const TEST_SRS_MAX_K = 13;
+
+/**
+ * LocalNetwork targets. Every prover in a test and the network share one test SRS, so the ledger
+ * verifies each call's proof for real (offline) while keys still come from `unsafeTestParams`.
+ */
 const LEDGER_TARGETS = [
   {
     label: "node",
     bundleUrl: RUNTIME_TARGETS[0].bundleUrl,
+    createTestSrs: createNodeTestSrs,
     createNetwork: createNodeLocalNetwork,
     deploy: deployNodeContract,
     connect: connectNodeContract,
-    makeProver: (mod: { artifacts: ArtifactManifest }) =>
+    makeProver: (mod: { artifacts: ArtifactManifest }, _outDir: string, srs: TestSrs) =>
+      createNodeUnifiedProver(mod, { unsafeTestParams: true, params: srs.params }),
+    /** A prover with its own random setup, whose proofs the test-SRS ledger must reject. */
+    makeUnsharedProver: (mod: { artifacts: ArtifactManifest }) =>
       createNodeUnifiedProver(mod, { unsafeTestParams: true }),
   },
   {
     label: "wasm",
     bundleUrl: RUNTIME_TARGETS[1].bundleUrl,
+    createTestSrs: createWasmTestSrs,
     createNetwork: createWasmLocalNetwork,
     deploy: deployWasmContract,
     connect: connectWasmContract,
-    makeProver: (_mod: { artifacts: ArtifactManifest }, outDir: string) =>
+    makeProver: (_mod: { artifacts: ArtifactManifest }, outDir: string, srs: TestSrs) =>
+      createWasmUnifiedProver(createFsZkConfigProvider(outDir), {
+        unsafeTestParams: true,
+        params: srs.params,
+      }),
+    /** A prover with its own random setup, whose proofs the test-SRS ledger must reject. */
+    makeUnsharedProver: (_mod: { artifacts: ArtifactManifest }, outDir: string) =>
       createWasmUnifiedProver(createFsZkConfigProvider(outDir), { unsafeTestParams: true }),
   },
 ] as const;
@@ -338,7 +362,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
     }
   });
 
-  test("deploys, proves, calls, and reconnects examples/counter.compact against a real Midnight v9 LocalNetwork on both Node (napi-rs) and WASM", async () => {
+  test("deploys, proves, calls, and reconnects examples/counter.compact against a real Midnight v9 LocalNetwork that verifies every proof, on both Node (napi-rs) and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-ledger-v9-"));
     try {
       for (const t of LEDGER_TARGETS) {
@@ -351,7 +375,9 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
           artifacts: ArtifactManifest;
         };
 
-        const network = t.createNetwork();
+        const srs = t.createTestSrs(TEST_SRS_MAX_K);
+
+        const network = t.createNetwork({ verifyProofs: srs });
         let balancedCount = 0;
         const wallet = {
           coinPublicKey: "00".repeat(32),
@@ -364,7 +390,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
 
         const deployed = await t.deploy(mod, {
           network,
-          prover: t.makeProver(mod, outDir),
+          prover: t.makeProver(mod, outDir, srs),
           wallet,
         });
 
@@ -387,7 +413,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         const attached = await t.connect(mod, {
           address: deployed.address,
           network,
-          prover: t.makeProver(mod, outDir),
+          prover: t.makeProver(mod, outDir, srs),
         });
         expect((await attached.ledger()).round).toBe(2n);
         expect(network.blockHeight()).toBe(3n);
@@ -395,7 +421,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
-  });
+  }, 300_000);
 
   test("compiles and executes examples/tiny.compact (constructor, witnesses, persistentHash, Cells, auth asserts) on both Node and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-tiny-"));
@@ -607,10 +633,11 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
           ledger: (state: any) => { readonly total: bigint; readonly calls: bigint };
           artifacts: ArtifactManifest;
         };
-        const network = t.createNetwork();
+        const srs = t.createTestSrs(TEST_SRS_MAX_K);
+        const network = t.createNetwork({ verifyProofs: srs });
         const deployed = await t.deploy(mod, {
           network,
-          prover: t.makeProver(mod, outDir),
+          prover: t.makeProver(mod, outDir, srs),
           witnesses: proofIoWitnesses,
         });
 
@@ -703,7 +730,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
     }
   }, 600_000);
 
-  test("swaps between two token contracts in one multi-call transaction on a real Midnight v9 LocalNetwork (examples/dex) on both Node and WASM", async () => {
+  test("swaps between two token contracts in one multi-call transaction on a real Midnight v9 LocalNetwork that verifies every proof (examples/dex) on both Node and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-dex-ledger-"));
     try {
       for (const t of LEDGER_TARGETS) {
@@ -718,18 +745,20 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
           pathToFileURL(join(dexOut, "contract/index.js")).href
         )) as DexExampleModule<unknown>;
 
-        const network = t.createNetwork();
+        const srs = t.createTestSrs(TEST_SRS_MAX_K);
+
+        const network = t.createNetwork({ verifyProofs: srs });
         const deployToken = () =>
           t.deploy(token, {
             network,
-            prover: t.makeProver(token, tokenOut),
+            prover: t.makeProver(token, tokenOut, srs),
             args: [TRADER, SUPPLY],
           });
         const tokenA = await deployToken();
         const tokenB = await deployToken();
         const dex = await t.deploy(dexModule, {
           network,
-          prover: t.makeProver(dexModule, dexOut),
+          prover: t.makeProver(dexModule, dexOut, srs),
           args: [{ bytes: tokenA.addressBytes }, { bytes: tokenB.addressBytes }, FEE],
         });
 
@@ -756,6 +785,17 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         );
         expect(reverse.finalized?.status).toBe("succeed");
         expectDexBalances(await tokenA.ledger(), await tokenB.ledger(), dex.addressBytes, 2);
+
+        // The ledger really checks proofs: a contract keyed and proven under a different setup
+        // deploys (no proof needed) but its call is rejected, leaving its state untouched.
+        const unshared = await t.deploy(token, {
+          network,
+          prover: t.makeUnsharedProver(token, tokenOut),
+          args: [TRADER, SUPPLY],
+        });
+        await expect(unshared.call.transfer(TRADER, FEE, 1n)).rejects.toThrow(/InvalidProof/);
+        expect(balanceOf(await unshared.ledger(), TRADER)).toBe(SUPPLY);
+        expect(balanceOf(await unshared.ledger(), FEE)).toBe(0n);
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });

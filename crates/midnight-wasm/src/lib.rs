@@ -26,7 +26,7 @@ use midnight_core::prover::{
     self, ContractProofData, NativeProver, ProveOutput, build_contract_proof_preimage,
     serialize_preimage,
 };
-use midnight_core::tx::{self, CallsTxInput, ContractCallInput, LocalLedger};
+use midnight_core::tx::{self, CallsTxInput, ContractCallInput, LocalLedger, ProofVerification};
 use midnight_core::vm::{
     self, VerifyOp, deserialize_state_value, empty_state_value, read_counter_at,
     serialize_state_value, state_value_array, state_value_counter,
@@ -478,6 +478,23 @@ pub fn generate_unsafe_test_params(k: u32) -> Result<Uint8Array, JsError> {
     Ok(Uint8Array::from(&bytes[..]))
 }
 
+/// Test-only, insecure KZG SRS up to degree `maxK`.
+#[wasm_bindgen(js_name = "generateTestSrs")]
+pub fn generate_test_srs(max_k: u32) -> Result<Uint8Array, JsError> {
+    let max_k =
+        u8::try_from(max_k).map_err(|_| JsError::new(&format!("maxK out of range: {max_k}")))?;
+    let bytes = prover::generate_test_srs(max_k).map_err(to_js_err)?;
+    Ok(Uint8Array::from(&bytes[..]))
+}
+
+/// Test-only: params for degree `k` cut from a `generateTestSrs` SRS.
+#[wasm_bindgen(js_name = "downsizeTestSrs")]
+pub fn downsize_test_srs(srs: &[u8], k: u32) -> Result<Uint8Array, JsError> {
+    let k = u8::try_from(k).map_err(|_| JsError::new(&format!("k out of range: {k}")))?;
+    let bytes = prover::downsize_test_srs(srs, k).map_err(to_js_err)?;
+    Ok(Uint8Array::from(&bytes[..]))
+}
+
 #[wasm_bindgen(js_name = "verifyProofWithParams")]
 pub fn verify_proof_with_params(
     proof_bytes: &[u8],
@@ -716,6 +733,7 @@ impl LocalLedgerHandle {
         }
     }
 
+    /// With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored.
     #[wasm_bindgen(js_name = "applyTx")]
     pub fn apply_tx(
         &self,
@@ -723,10 +741,16 @@ impl LocalLedgerHandle {
         now_secs: u64,
         verify_proofs: bool,
         enforce_balancing: bool,
+        test_srs: Option<Vec<u8>>,
     ) -> Result<JsValue, JsError> {
+        let proofs = match test_srs {
+            Some(srs) => ProofVerification::test_srs(&srs).map_err(to_js_err)?,
+            None if verify_proofs => ProofVerification::MidnightParams,
+            None => ProofVerification::Skip,
+        };
         let res = self
             .inner
-            .apply_tx(sealed_tx_bytes, now_secs, verify_proofs, enforce_balancing)
+            .apply_tx(sealed_tx_bytes, now_secs, &proofs, enforce_balancing)
             .map_err(to_js_err)?;
         let obj = Object::new();
         set_prop(&obj, "txHash", &Uint8Array::from(&res.tx_hash[..]).into())?;

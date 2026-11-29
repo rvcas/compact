@@ -25,7 +25,9 @@ use midnight_core::prover::{
     self, ContractProofData, NativeProver, ProveOutput, build_contract_proof_preimage,
     serialize_preimage,
 };
-use midnight_core::tx::{self, CallsTxInput, ContractCallInput, LocalLedger, ProvenTx};
+use midnight_core::tx::{
+    self, CallsTxInput, ContractCallInput, LocalLedger, ProofVerification, ProvenTx,
+};
 use midnight_core::vm::{
     self, VerifyOp, deserialize_state_value, empty_state_value, read_counter_at,
     serialize_state_value, state_value_array, state_value_counter,
@@ -465,6 +467,24 @@ pub fn generate_unsafe_test_params(k: u32) -> Result<Uint8Array> {
     Ok(Uint8Array::new(bytes))
 }
 
+/// Test-only, insecure KZG SRS up to degree `maxK`.
+#[napi]
+pub fn generate_test_srs(max_k: u32) -> Result<Uint8Array> {
+    let max_k = u8::try_from(max_k)
+        .map_err(|_| Error::new(Status::InvalidArg, format!("maxK out of range: {max_k}")))?;
+    let bytes = prover::generate_test_srs(max_k).map_err(to_napi_err)?;
+    Ok(Uint8Array::new(bytes))
+}
+
+/// Test-only: params for degree `k` cut from a `generateTestSrs` SRS.
+#[napi]
+pub fn downsize_test_srs(srs: Uint8Array, k: u32) -> Result<Uint8Array> {
+    let k = u8::try_from(k)
+        .map_err(|_| Error::new(Status::InvalidArg, format!("k out of range: {k}")))?;
+    let bytes = prover::downsize_test_srs(srs.as_ref(), k).map_err(to_napi_err)?;
+    Ok(Uint8Array::new(bytes))
+}
+
 #[napi]
 pub fn verify_proof_with_params(
     proof_bytes: Uint8Array,
@@ -843,6 +863,7 @@ impl LocalLedgerHandle {
         }
     }
 
+    /// With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored.
     #[napi]
     pub fn apply_tx(
         &self,
@@ -850,6 +871,7 @@ impl LocalLedgerHandle {
         now_secs: BigInt,
         verify_proofs: bool,
         enforce_balancing: bool,
+        test_srs: Option<Uint8Array>,
     ) -> Result<LocalApplyResultJs> {
         let (_, now, lossless) = now_secs.get_u64();
         if !lossless {
@@ -858,14 +880,14 @@ impl LocalLedgerHandle {
                 "nowSecs must be a non-negative u64",
             ));
         }
+        let proofs = match test_srs {
+            Some(srs) => ProofVerification::test_srs(srs.as_ref()).map_err(to_napi_err)?,
+            None if verify_proofs => ProofVerification::MidnightParams,
+            None => ProofVerification::Skip,
+        };
         let res = self
             .inner
-            .apply_tx(
-                sealed_tx_bytes.as_ref(),
-                now,
-                verify_proofs,
-                enforce_balancing,
-            )
+            .apply_tx(sealed_tx_bytes.as_ref(), now, &proofs, enforce_balancing)
             .map_err(to_napi_err)?;
         Ok(LocalApplyResultJs {
             tx_hash: Uint8Array::new(res.tx_hash.to_vec()),

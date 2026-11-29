@@ -166,8 +166,8 @@ mod tests {
     fn ledger_v9_deploy_prove_call_and_apply() {
         use crate::prover::NativeProver;
         use crate::tx::{
-            CallsTxInput, ContractCallInput, LocalLedger, LocalTxStatus, build_calls_tx,
-            build_deploy_tx, prove_tx, tx_hash,
+            CallsTxInput, ContractCallInput, LocalLedger, LocalTxStatus, ProofVerification,
+            build_calls_tx, build_deploy_tx, prove_tx, tx_hash,
         };
         use crate::vm::{deserialize_state_value, serialize_state_value};
 
@@ -212,7 +212,7 @@ mod tests {
 
         let ledger = LocalLedger::new("undeployed");
         let deploy_res = ledger
-            .apply_tx(&deployed.tx_bytes, 100, false, false)
+            .apply_tx(&deployed.tx_bytes, 100, &ProofVerification::Skip, false)
             .unwrap();
         assert_eq!(deploy_res.status, LocalTxStatus::Succeed);
 
@@ -266,7 +266,7 @@ mod tests {
 
         // 4. Apply the proven & sealed ContractCall tx to LocalLedger -> on-chain round == 1!
         let call_res = ledger
-            .apply_tx(&proven_call.tx_bytes, 100, false, false)
+            .apply_tx(&proven_call.tx_bytes, 100, &ProofVerification::Skip, false)
             .unwrap();
         assert_eq!(call_res.status, LocalTxStatus::Succeed, "{call_res:?}");
 

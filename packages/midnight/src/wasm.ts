@@ -186,6 +186,12 @@ export const wasmEngine: MidnightEngine = {
   generateUnsafeTestParams(k: number): Uint8Array {
     return wasm.generateUnsafeTestParams(k);
   },
+  generateTestSrs(maxK: number): Uint8Array {
+    return wasm.generateTestSrs(maxK);
+  },
+  downsizeTestSrs(srs: Uint8Array, k: number): Uint8Array {
+    return wasm.downsizeTestSrs(srs, k);
+  },
   verifyProofWithParams(
     proofBytes: Uint8Array,
     vkBytes: Uint8Array,
@@ -222,12 +228,14 @@ export const wasmEngine: MidnightEngine = {
         nowSecs: bigint,
         verifyProofs: boolean,
         enforceBalancing: boolean,
+        testSrs?: Uint8Array,
       ): LocalApplyResult {
         return ledger.applyTx(
           sealedTxBytes,
           nowSecs,
           verifyProofs,
           enforceBalancing,
+          testSrs,
         ) as LocalApplyResult;
       },
       contractStateBytes(contractAddress: Uint8Array): Uint8Array | null {

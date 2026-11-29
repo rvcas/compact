@@ -27,10 +27,11 @@ use midnight_base_crypto::time::Timestamp;
 use midnight_coin_structure::coin::PublicAddress;
 use midnight_coin_structure::contract::ContractAddress;
 use midnight_ledger_v9::construct::{PrePartitionContractCall, PreTranscript, SegmentSpecifier};
+use midnight_ledger_v9::error::MalformedTransaction;
 use midnight_ledger_v9::semantics::{TransactionContext, TransactionResult};
 use midnight_ledger_v9::structure::{
-    ContractDeploy, INITIAL_PARAMETERS, Intent, LedgerState, ProofMarker, ProofPreimageMarker,
-    Signature, StandardTransaction, Transaction,
+    ContractDeploy, INITIAL_PARAMETERS, Intent, LedgerState, PedersenDowngradeable, ProofMarker,
+    ProofPreimageMarker, ProofVersioned, Signature, StandardTransaction, Transaction,
 };
 use midnight_ledger_v9::verify::WellFormedStrictness;
 use midnight_onchain_runtime::context::{BlockContext, QueryContext};
@@ -44,8 +45,8 @@ use midnight_storage::storage::HashMap as LedgerHashMap;
 use midnight_transient_crypto::commitment::{PedersenRandomness, PureGeneratorPedersen};
 use midnight_transient_crypto::curve::Fr;
 use midnight_transient_crypto::proofs::{
-    KeyLocation, ParamsProver, ParamsProverProvider, Proof, ProofPreimage, ProverKey,
-    ProvingKeyMaterial, ProvingProvider, Resolver, VerifierKey, Zkir,
+    KeyLocation, ParamsProver, ParamsProverProvider, ParamsVerifier, Proof, ProofPreimage,
+    ProverKey, ProvingKeyMaterial, ProvingProvider, Resolver, VerifierKey, Zkir,
 };
 use midnight_zkir::IrSource;
 use rand::SeedableRng;
@@ -421,6 +422,62 @@ pub fn tx_hash(sealed_tx_bytes: &[u8]) -> Result<[u8; 32], MidnightError> {
     Ok(sealed.transaction_hash().0.0)
 }
 
+/// How [`LocalLedger::apply_tx`] checks contract-call proofs.
+#[derive(Clone)]
+pub enum ProofVerification {
+    Skip,
+    MidnightParams,
+    /// Test-only. Native (zswap/dust) proofs are not checked: their keys belong to Midnight's SRS.
+    TestSrs(ParamsVerifier),
+}
+
+impl ProofVerification {
+    /// Verifier for proofs made with params downsized from `srs_bytes` (any `k`).
+    pub fn test_srs(srs_bytes: &[u8]) -> Result<Self, MidnightError> {
+        ParamsVerifier::read(srs_bytes)
+            .map(Self::TestSrs)
+            .map_err(|e| MidnightError::DataProvider(format!("invalid test SRS: {e}")))
+    }
+}
+
+/// `ContractCall::well_formed`'s proof check with a caller-chosen SRS.
+fn verify_contract_proofs(
+    tx: &SealedTransaction,
+    state: &LedgerState<InMemoryDB>,
+    params: &ParamsVerifier,
+) -> Result<(), MalformedTransaction<InMemoryDB>> {
+    for (_, intent) in tx.intents() {
+        let binding_commitment =
+            PedersenDowngradeable::<InMemoryDB>::downgrade(&intent.binding_commitment);
+        for call in intent.calls() {
+            let op = state
+                .index(call.address)
+                .ok_or(MalformedTransaction::ContractNotPresent(call.address))?
+                .operations
+                .get(&call.entry_point)
+                .ok_or_else(|| MalformedTransaction::VerifierKeyNotPresent {
+                    address: call.address,
+                    operation: call.entry_point.clone(),
+                })?;
+            let ProofVersioned::V3(proof) = &call.proof else {
+                return Err(MalformedTransaction::InvalidProof(anyhow::anyhow!(
+                    "v2 proofs cannot be verified against a test SRS"
+                )));
+            };
+            let vk = op
+                .v3_vk()
+                .ok_or_else(|| MalformedTransaction::VerifierKeyNotPresent {
+                    address: call.address,
+                    operation: call.entry_point.clone(),
+                })?;
+            let pis = call.public_inputs(binding_commitment)?;
+            vk.verify(params, proof, pis.into_iter())
+                .map_err(MalformedTransaction::InvalidProof)?;
+        }
+    }
+    Ok(())
+}
+
 /// Thread-safe in-memory Midnight v9 ledger (`LedgerState<InMemoryDB>`) for zero-Docker local
 /// integration testing of real deploy + call transactions.
 #[derive(Clone)]
@@ -436,12 +493,12 @@ impl LocalLedger {
         }
     }
 
-    /// Validate (`well_formed`) and apply a sealed Midnight v9 transaction to the ledger state.
+    /// Validate and apply a sealed transaction; validation errors leave state unchanged.
     pub fn apply_tx(
         &self,
         sealed_tx_bytes: &[u8],
         now_secs: u64,
-        verify_proofs: bool,
+        proofs: &ProofVerification,
         enforce_balancing: bool,
     ) -> Result<LocalApplyResult, MidnightError> {
         let sealed: SealedTransaction =
@@ -450,16 +507,21 @@ impl LocalLedger {
             })?;
         let hash = sealed.transaction_hash().0.0;
 
+        let ledger_verifies = matches!(proofs, ProofVerification::MidnightParams);
         let mut strictness = WellFormedStrictness::default();
         strictness.enforce_balancing = enforce_balancing;
-        strictness.verify_contract_proofs = verify_proofs;
-        strictness.verify_native_proofs = verify_proofs;
+        strictness.verify_contract_proofs = ledger_verifies;
+        strictness.verify_native_proofs = ledger_verifies;
 
         let mut guard = self.state.write().expect("LocalLedger lock not poisoned");
         let now = Timestamp::from_secs(now_secs);
+        let malformed = |e| MidnightError::Transaction(format!("malformed transaction: {e:?}"));
         let verified = sealed
             .well_formed(&*guard, strictness, now)
-            .map_err(|e| MidnightError::Transaction(format!("malformed transaction: {e:?}")))?;
+            .map_err(malformed)?;
+        if let ProofVerification::TestSrs(params) = proofs {
+            verify_contract_proofs(&sealed, &guard, params).map_err(malformed)?;
+        }
 
         let ctx = TransactionContext {
             ref_state: guard.clone(),
@@ -514,15 +576,14 @@ mod tests {
     use midnight_storage::arena::Sp;
 
     use super::*;
-    use crate::prover::{generate_unsafe_test_params, ir_k};
+    use crate::prover::{downsize_test_srs, generate_test_srs, generate_unsafe_test_params, ir_k};
     use crate::vm::{
         GatherOp, query_gather, serialize_state_value, state_value_array, state_value_counter,
     };
 
     const NETWORK: &str = "undeployed";
 
-    /// Verifier key of `examples/counter.compact`'s `increment`; tx building never checks it.
-    fn counter_increment_vk() -> Vec<u8> {
+    fn counter_increment_bzkir() -> Vec<u8> {
         let src = include_str!("../../../examples/counter.compact");
         let file =
             compact_span::SourceFile::new(compact_span::FileId(0), "counter.compact", None, src);
@@ -533,13 +594,18 @@ mod tests {
             .iter()
             .find(|c| c.name == "increment")
             .expect("increment circuit");
-        let zkir = compact_codegen_zkir::generate_zkir(inc).unwrap();
-        let k = ir_k(&zkir.bzkir).unwrap();
+        compact_codegen_zkir::generate_zkir(inc).unwrap().bzkir
+    }
+
+    /// `increment`'s verifier key under a test SRS; tx building never checks it.
+    fn counter_increment_vk() -> Vec<u8> {
+        let bzkir = counter_increment_bzkir();
+        let k = ir_k(&bzkir).unwrap();
         let prover = NativeProver::new();
         prover
             .insert_params(k, &generate_unsafe_test_params(k).unwrap())
             .unwrap();
-        prover.compile_keys(&zkir.bzkir).unwrap().1
+        prover.compile_keys(&bzkir).unwrap().1
     }
 
     fn unit() -> AlignedValue {
@@ -603,7 +669,9 @@ mod tests {
             1_000,
         )
         .unwrap();
-        let res = ledger.apply_tx(&built.tx_bytes, 100, false, false).unwrap();
+        let res = ledger
+            .apply_tx(&built.tx_bytes, 100, &ProofVerification::Skip, false)
+            .unwrap();
         assert_eq!(res.status, LocalTxStatus::Succeed, "{res:?}");
         built.contract_address
     }
@@ -780,5 +848,101 @@ mod tests {
         assert!(calls[0].calls(&calls[1]));
         assert!(calls[1].guaranteed_transcript.is_some() && calls[1].fallible_transcript.is_none());
         well_formed(&ledger, &multi_tx);
+    }
+
+    #[test]
+    fn downsize_test_srs_rejects_larger_k() {
+        let srs = generate_test_srs(3).unwrap();
+        assert!(downsize_test_srs(&srs, 2).is_ok());
+        assert_eq!(downsize_test_srs(&srs, 3).unwrap(), srs);
+        assert!(matches!(
+            downsize_test_srs(&srs, 4),
+            Err(MidnightError::DataProvider(_))
+        ));
+    }
+
+    #[test]
+    fn apply_tx_verifies_contract_proofs_against_test_srs() {
+        // Prove `increment` with params downsized from one test SRS of a larger degree.
+        let bzkir = counter_increment_bzkir();
+        let k = ir_k(&bzkir).unwrap();
+        let srs = generate_test_srs(k + 1).unwrap();
+        let prover = NativeProver::new();
+        prover
+            .insert_params(k, &downsize_test_srs(&srs, k).unwrap())
+            .unwrap();
+        let (pk, vk, _) = prover.compile_keys(&bzkir).unwrap();
+        prover.register_key("counter/increment", pk, vk.clone(), bzkir);
+
+        let ledger = LocalLedger::new(NETWORK);
+        let address = deploy(&ledger, "increment", &vk);
+        let state_0 = ledger.contract_state_bytes(address).unwrap().unwrap();
+        let gather = query_gather(
+            &crate::vm::deserialize_state_value(&state_0).unwrap(),
+            address,
+            None,
+            &increment_ops(),
+        )
+        .unwrap();
+        let unproven = build_calls_tx(&CallsTxInput {
+            network_id: NETWORK.into(),
+            ttl_secs: 1_000,
+            calls: vec![ContractCallInput {
+                contract_address: address,
+                entry_point: "increment".into(),
+                contract_state_bytes: state_0.clone(),
+                verifier_key_bytes: vk,
+                verified_ops: gather.verified_ops,
+                input: unit(),
+                output: unit(),
+                private_transcript_outputs: vec![],
+                comm_comm_rand: Fr::from(42u64),
+                key_location: "counter/increment".into(),
+            }],
+        })
+        .unwrap();
+        let proven = prove_tx(&prover, &unproven).unwrap().tx_bytes;
+
+        let assert_invalid_proof = |tx: &[u8], proofs: &ProofVerification| {
+            let err = ledger.apply_tx(tx, 100, proofs, false).unwrap_err();
+            assert!(
+                matches!(&err, MidnightError::Transaction(msg) if msg.contains("InvalidProof")),
+                "{err:?}"
+            );
+            assert_eq!(
+                ledger.contract_state_bytes(address).unwrap().unwrap(),
+                state_0,
+                "rejected transaction must leave the contract state unchanged"
+            );
+        };
+
+        // A different test SRS (different tau) rejects the proof.
+        let other = ProofVerification::test_srs(&generate_test_srs(k).unwrap()).unwrap();
+        assert_invalid_proof(&proven, &other);
+
+        // A tampered proof is rejected by the right SRS.
+        let sealed: SealedTransaction = tagged_deserialize(&mut &proven[..]).unwrap();
+        let (_, call) = sealed.calls().next().unwrap();
+        let ProofVersioned::V3(proof) = &call.proof else {
+            panic!("expected a v3 proof");
+        };
+        let at = proven
+            .windows(proof.0.len())
+            .position(|w| w == &proof.0[..])
+            .expect("proof bytes inside the transaction");
+        let mut tampered = proven.clone();
+        tampered[at + proof.0.len() / 2] ^= 1;
+        let test_srs = ProofVerification::test_srs(&srs).unwrap();
+        assert_invalid_proof(&tampered, &test_srs);
+
+        // The SRS the params were downsized from accepts it, and the call applies.
+        let res = ledger.apply_tx(&proven, 100, &test_srs, false).unwrap();
+        assert_eq!(res.status, LocalTxStatus::Succeed, "{res:?}");
+        let state_1 = ledger.contract_state_bytes(address).unwrap().unwrap();
+        assert_eq!(
+            crate::vm::read_counter_at(&crate::vm::deserialize_state_value(&state_1).unwrap(), 0)
+                .unwrap(),
+            1
+        );
     }
 }
