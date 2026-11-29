@@ -95,195 +95,6 @@ type CoinPreimage = {
 	dataType: boolean;
 	data: Uint8Array;
 };
-function _blockTimeGte(context: __compactRuntime.CircuitContext<unknown>, time: bigint): boolean {
-	return !_blockTimeLt(context, time);
-}
-function _blockTimeLt(context: __compactRuntime.CircuitContext<unknown>, time: bigint): boolean {
-	return __compactRuntime.kernel.blockTimeLessThan(context, time);
-}
-function _blockTimeLte(context: __compactRuntime.CircuitContext<unknown>, time: bigint): boolean {
-	return !_blockTimeGt(context, time);
-}
-function _blockTimeGt(context: __compactRuntime.CircuitContext<unknown>, time: bigint): boolean {
-	return __compactRuntime.kernel.blockTimeGreaterThan(context, time);
-}
-function _evolveNonce(index: bigint, nonce: Uint8Array): Uint8Array {
-	return __compactRuntime.upgradeFromTransient(__compactRuntime.transientHash([
-		new Uint8Array([
-			109,
-			105,
-			100,
-			110,
-			105,
-			103,
-			104,
-			116,
-			58,
-			107,
-			101,
-			114,
-			110,
-			101,
-			108,
-			58,
-			110,
-			111,
-			110,
-			99,
-			101,
-			95,
-			101,
-			118,
-			111,
-			108,
-			118,
-			101
-		]),
-		index,
-		__compactRuntime.degradeToTransient(nonce)
-	]));
-}
-function _mintShieldedToken(context: __compactRuntime.CircuitContext<unknown>, domain_sep: Uint8Array, value: bigint, nonce: Uint8Array, recipient: Either<ZswapCoinPublicKey, ContractAddress>): ShieldedCoinInfo {
-	const coin: ShieldedCoinInfo = {
-		nonce,
-		color: _tokenType(domain_sep, __compactRuntime.kernel.self(context)),
-		value
-	};
-	__compactRuntime.kernel.mintShielded(context, domain_sep, value);
-	__compactRuntime.createZswapOutput(context, coin, recipient);
-	const cm: Uint8Array = _coinCommitment(coin, recipient);
-	__compactRuntime.kernel.claimZswapCoinSpend(context, cm);
-	if (!recipient.is_left && __compactRuntime.equal(recipient.right.bytes, __compactRuntime.kernel.self(context).bytes)) {
-		__compactRuntime.kernel.claimZswapCoinReceive(context, cm);
-	}
-	return coin;
-}
-function _mintUnshieldedToken(context: __compactRuntime.CircuitContext<unknown>, domainSep: Uint8Array, amount: bigint, recipient: Either<ContractAddress, UserAddress>): Uint8Array {
-	__compactRuntime.kernel.mintUnshielded(context, domainSep, amount);
-	const color: Uint8Array = _tokenType(domainSep, __compactRuntime.kernel.self(context));
-	__compactRuntime.kernel.claimUnshieldedCoinSpend(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, recipient, amount);
-	if (recipient.is_left && __compactRuntime.equal(recipient.left.bytes, __compactRuntime.kernel.self(context).bytes)) {
-		__compactRuntime.kernel.incUnshieldedInputs(context, {
-			is_left: true,
-			left: color,
-			right: new Uint8Array(32)
-		}, amount);
-	}
-	return color;
-}
-function _receiveUnshielded(context: __compactRuntime.CircuitContext<unknown>, color: Uint8Array, amount: bigint): [] {
-	__compactRuntime.kernel.incUnshieldedInputs(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, amount);
-}
-function _unshieldedBalanceGte(context: __compactRuntime.CircuitContext<unknown>, color: Uint8Array, amount: bigint): boolean {
-	return !_unshieldedBalanceLt(context, color, amount);
-}
-function _unshieldedBalance(context: __compactRuntime.CircuitContext<unknown>, color: Uint8Array): bigint {
-	return __compactRuntime.kernel.balance(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	});
-}
-function _sendUnshielded(context: __compactRuntime.CircuitContext<unknown>, color: Uint8Array, amount: bigint, recipient: Either<ContractAddress, UserAddress>): [] {
-	__compactRuntime.kernel.incUnshieldedOutputs(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, amount);
-	__compactRuntime.kernel.claimUnshieldedCoinSpend(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, recipient, amount);
-	if (recipient.is_left && __compactRuntime.equal(recipient.left.bytes, __compactRuntime.kernel.self(context).bytes)) {
-		__compactRuntime.kernel.incUnshieldedInputs(context, {
-			is_left: true,
-			left: color,
-			right: new Uint8Array(32)
-		}, amount);
-	}
-}
-function _tokenType(domain_sep: Uint8Array, contractAddress: ContractAddress): Uint8Array {
-	return __compactRuntime.persistentCommit([domain_sep, contractAddress.bytes], new Uint8Array([
-		109,
-		105,
-		100,
-		110,
-		105,
-		103,
-		104,
-		116,
-		58,
-		100,
-		101,
-		114,
-		105,
-		118,
-		101,
-		95,
-		116,
-		111,
-		107,
-		101,
-		110,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0
-	]));
-}
-function _coinCommitment(coin: ShieldedCoinInfo, recipient: Either<ZswapCoinPublicKey, ContractAddress>): Uint8Array {
-	return __compactRuntime.persistentHash({
-		domain_sep: new Uint8Array([
-			109,
-			105,
-			100,
-			110,
-			105,
-			103,
-			104,
-			116,
-			58,
-			122,
-			115,
-			119,
-			97,
-			112,
-			45,
-			99,
-			99,
-			91,
-			118,
-			49,
-			93
-		]),
-		info: coin,
-		dataType: recipient.is_left,
-		data: recipient.is_left ? recipient.left.bytes : recipient.right.bytes
-	});
-}
-function _unshieldedBalanceLt(context: __compactRuntime.CircuitContext<unknown>, color: Uint8Array, amount: bigint): boolean {
-	return __compactRuntime.kernel.balanceLessThan(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, amount);
-}
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
 	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean>;
@@ -305,7 +116,7 @@ export type Ledger = {
 export const pureCircuits: PureCircuits = {};
 export const ledger: (state: __compactRuntime.StateValue) => Ledger = (state: __compactRuntime.StateValue): Ledger => {
 	return {
-		deadline: __compactRuntime.decodeCell(state, 0),
+		deadline: __compactRuntime.decodeCell(state, 0, new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8)),
 		minted_batches: __compactRuntime.decodeCounter(state, 1)
 	};
 };
@@ -320,326 +131,1662 @@ export class Contract<
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			check_time_window: (context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean> => {
-				__compactRuntime.assert(_blockTimeGte(context, __compactRuntime.readCell(context, 0)), "too early");
-				__compactRuntime.assert(_blockTimeLt(context, now_bound), "window expired");
-				__compactRuntime.assert(!__compactRuntime.counterLessThan(context, 1, 0n), "counter non-negative");
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __w0 = now_bound;
+				__compactRuntime.assert(__w0 < 1n << 64n, "integer out of range");
+				let __w1 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					{ popeq: {
+						cached: false,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w1 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 8));
+				let __w2 = 0n;
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_2_0_1 = new Uint8Array(__lreads_2[0].value[0]);
+				__w2 = __compactRuntime.leBytesToBigInt(__la_2_0_1.subarray(0, 1));
+				const __w3 = __w2 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w3 === 1n, "too early");
+				let __w4 = 0n;
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_3_0_1 = new Uint8Array(__lreads_3[0].value[0]);
+				__w4 = __compactRuntime.leBytesToBigInt(__la_3_0_1.subarray(0, 1));
+				__compactRuntime.assert(__w4 === 1n, "window expired");
+				let __w5 = 0n;
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
+				__w5 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 1));
+				const __w6 = __w5 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w6 === 1n, "counter non-negative");
+				let __w7 = 0n;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ dup: { n: 3 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [2]
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_5_0_1 = new Uint8Array(__lreads_5[0].value[0]);
+				__w7 = __compactRuntime.leBytesToBigInt(__la_5_0_1.subarray(0, 1));
+				const __w8 = __w7 !== 0n ? 0n : 1n;
+				let __w9 = 0n;
+				if (__w8 !== 0n) {
+					const __lreads_6 = __compactRuntime.queryLedger(context, [
+						{ push: {
+							storage: false,
+							value: {
+								tag: "cell",
+								content: {
+									value: [__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(8);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+										return __ab;
+									})())],
+									alignment: [{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 8
+										}
+									}]
+								}
+							}
+						} },
+						{ dup: { n: 3 } },
+						{ idx: {
+							cached: true,
+							pushPath: false,
+							path: [2]
+						} },
+						"lt",
+						{ popeq: {
+							cached: true,
+							result: null
+						} }
+					]);
+					const __la_6_0_1 = new Uint8Array(__lreads_6[0].value[0]);
+					__w9 = __compactRuntime.leBytesToBigInt(__la_6_0_1.subarray(0, 1));
+				}
+				const __w10 = __w8 !== 0n ? __w9 : 0n;
 				return {
-					result: _blockTimeLte(context, now_bound) && _blockTimeGt(context, 0n),
+					result: __w10 !== 0n,
 					context
 				};
 			},
 			mint_shielded_reward: (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): __compactRuntime.CircuitResults<T, ShieldedCoinInfo> => {
-				const pk: ZswapCoinPublicKey = __compactRuntime.ownPublicKey(context);
-				const nonce: Uint8Array = _evolveNonce(0n, seed);
-				const recipient: Either<ZswapCoinPublicKey, ContractAddress> = {
-					is_left: true,
-					left: pk,
-					right: { bytes: new Uint8Array(32) }
-				};
-				const coin: ShieldedCoinInfo = _mintShieldedToken(context, domain_sep, amount, nonce, recipient);
-				__compactRuntime.queryLedger(context, [
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = domain_sep;
+				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
+				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				const __w2 = amount;
+				const __ut_2 = seed;
+				const __w3 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(31, 32));
+				const __w4 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(0, 31));
+				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
+				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w4 < 1n << 248n, "integer out of range");
+				let __w5 = 0n;
+				let __w6 = 0n;
+				const __wres_1 = __compactRuntime.ownPublicKey(context);
+				const __ut_3 = __wres_1;
+				const __ut_4 = __ut_3.bytes;
+				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(31, 32));
+				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(0, 31));
+				__w5 = __w1010000;
+				__w6 = __w1010001;
+				const __w7 = __compactRuntime.transientHash([
+					BigInt("0x65766c6f76655f65636e6f6e3a6c656e72656b3a746867696e64696d"),
+					0n,
+					__w4
+				]);
+				const __w8 = __w7 >> 248n;
+				const __w9 = __w7 & (1n << 248n) - 1n;
+				let __w10 = 0n;
+				let __w11 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [0]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w10 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(31, 32));
+				__w11 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 31));
+				const __w12 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x6e656b6f745f6576697265643a746867696e64696d"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w13 = __compactRuntime.leBytesToBigInt(__w12.subarray(0, 31));
+				const __w14 = __compactRuntime.leBytesToBigInt(__w12.subarray(31));
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __wres_2 = __compactRuntime.createZswapOutput(context, {
+					nonce: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __out;
+					})(),
+					color: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+						return __out;
+					})(),
+					value: __w2
+				}, {
+					is_left: 1n !== 0n,
+					left: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __out;
+					})() },
+					right: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __out;
+					})() }
+				});
+				const __ut_5 = __wres_2;
+				const __w15 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(21);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x5d31765b63632d706177737a3a746867696e64696d"), 21), 0);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(16);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 16), 0);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(1);
+						__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w16 = __compactRuntime.leBytesToBigInt(__w15.subarray(0, 31));
+				const __w17 = __compactRuntime.leBytesToBigInt(__w15.subarray(31));
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w16, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w17, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: false,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
 						pushPath: true,
-						path: 1
+						path: [1]
 					} },
-					{ addi: { immediate: 1 } },
+					{ addi: { immediate: Number(1n) } },
 					{ ins: {
 						cached: true,
 						n: 1
 					} }
 				]);
-				__compactRuntime.kernel.checkpoint(context);
+				const __lreads_5 = __compactRuntime.queryLedger(context, ["ckpt"]);
 				return {
-					result: coin,
+					result: {
+						nonce: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+							return __out;
+						})(),
+						color: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+							return __out;
+						})(),
+						value: __w2
+					},
 					context
 				};
 			},
 			manage_unshielded: (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): __compactRuntime.CircuitResults<T, [Uint8Array, bigint]> => {
-				const recipient: Either<ContractAddress, UserAddress> = {
-					is_left: false,
-					left: { bytes: new Uint8Array(32) },
-					right: user
-				};
-				const color: Uint8Array = _mintUnshieldedToken(context, domain_sep, amount, recipient);
-				_receiveUnshielded(context, color, 10n);
-				__compactRuntime.assert(_unshieldedBalanceGte(context, color, 0n), "balance check");
-				const bal: bigint = _unshieldedBalance(context, color);
-				_sendUnshielded(context, color, 5n, recipient);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = domain_sep;
+				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
+				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				const __w2 = amount;
+				const __ut_2 = user;
+				const __ut_3 = __ut_2.bytes;
+				const __w3 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
+				const __w4 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
+				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w4 < 1n << 248n, "integer out of range");
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [5]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				let __w5 = 0n;
+				let __w6 = 0n;
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [0]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_2_0_1 = new Uint8Array(__lreads_2[0].value[0]);
+				__w5 = __compactRuntime.leBytesToBigInt(__la_2_0_1.subarray(31, 32));
+				__w6 = __compactRuntime.leBytesToBigInt(__la_2_0_1.subarray(0, 31));
+				const __w7 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x6e656b6f745f6576697265643a746867696e64696d"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w8 = __compactRuntime.leBytesToBigInt(__w7.subarray(0, 31));
+				const __w9 = __compactRuntime.leBytesToBigInt(__w7.subarray(31));
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [8]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [6]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(10n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				let __w10 = 0n;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [5]
+					} },
+					{ dup: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					"member",
+					{ branch: { skip: 3 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ jmp: { skip: 1 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{
+							tag: "value",
+							value: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_5_0_1 = new Uint8Array(__lreads_5[0].value[0]);
+				__w10 = __compactRuntime.leBytesToBigInt(__la_5_0_1.subarray(0, 1));
+				const __w11 = __w10 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w11 === 1n, "balance check");
+				let __w12 = 0n;
+				const __lreads_6 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [5]
+					} },
+					{ dup: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					"member",
+					{ branch: { skip: 3 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ jmp: { skip: 1 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{
+							tag: "value",
+							value: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_6_0_1 = new Uint8Array(__lreads_6[0].value[0]);
+				__w12 = __compactRuntime.leBytesToBigInt(__la_6_0_1.subarray(0, 16));
+				const __lreads_7 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [7]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(5n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __lreads_8 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [8]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(5n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
 				return {
-					result: [color, bal],
+					result: [(() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+						return __out;
+					})(), __w12],
 					context
 				};
 			},
 			inspect_caller: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>> => {
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				let __w0 = 0n;
+				let __w1 = 0n;
+				let __w2 = 0n;
+				let __w3 = 0n;
+				let __w4 = 0n;
+				let __w5 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [6]
+					} },
+					{ dup: { n: 0 } },
+					"type",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					"eq",
+					{ branch: { skip: 4 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ concat: {
+						cached: false,
+						n: 80
+					} },
+					{ jmp: { skip: 2 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				const __la_1_0_2 = new Uint8Array(__lreads_1[0].value[1]);
+				const __la_1_0_3 = new Uint8Array(__lreads_1[0].value[2]);
+				const __la_1_0_4 = new Uint8Array(__lreads_1[0].value[3]);
+				__w0 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				__w1 = __compactRuntime.leBytesToBigInt(__la_1_0_2.subarray(0, 1));
+				__w2 = __compactRuntime.leBytesToBigInt(__la_1_0_3.subarray(31, 32));
+				__w3 = __compactRuntime.leBytesToBigInt(__la_1_0_3.subarray(0, 31));
+				__w4 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(31, 32));
+				__w5 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(0, 31));
 				return {
-					result: __compactRuntime.kernel.caller(context),
+					result: {
+						is_some: __w0 !== 0n,
+						value: {
+							is_left: __w1 !== 0n,
+							left: { bytes: (() => {
+								const __out = new Uint8Array(32);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+								return __out;
+							})() },
+							right: { bytes: (() => {
+								const __out = new Uint8Array(32);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
+								return __out;
+							})() }
+						}
+					},
 					context
 				};
 			}
 		};
 		this.circuits = {
-			check_time_window: (context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean> => {
-				__compactRuntime.assert(_blockTimeGte(context, __compactRuntime.readCell(context, 0)), "too early");
-				__compactRuntime.assert(_blockTimeLt(context, now_bound), "window expired");
-				__compactRuntime.assert(!__compactRuntime.counterLessThan(context, 1, 0n), "counter non-negative");
-				return {
-					result: _blockTimeLte(context, now_bound) && _blockTimeGt(context, 0n),
-					context
-				};
-			},
-			mint_shielded_reward: (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): __compactRuntime.CircuitResults<T, ShieldedCoinInfo> => {
-				const pk: ZswapCoinPublicKey = __compactRuntime.ownPublicKey(context);
-				const nonce: Uint8Array = _evolveNonce(0n, seed);
-				const recipient: Either<ZswapCoinPublicKey, ContractAddress> = {
-					is_left: true,
-					left: pk,
-					right: { bytes: new Uint8Array(32) }
-				};
-				const coin: ShieldedCoinInfo = _mintShieldedToken(context, domain_sep, amount, nonce, recipient);
-				__compactRuntime.queryLedger(context, [
-					{ idx: {
-						cached: false,
-						pushPath: true,
-						path: 1
-					} },
-					{ addi: { immediate: 1 } },
-					{ ins: {
-						cached: true,
-						n: 1
-					} }
-				]);
-				__compactRuntime.kernel.checkpoint(context);
-				return {
-					result: coin,
-					context
-				};
-			},
-			manage_unshielded: (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): __compactRuntime.CircuitResults<T, [Uint8Array, bigint]> => {
-				const recipient: Either<ContractAddress, UserAddress> = {
-					is_left: false,
-					left: { bytes: new Uint8Array(32) },
-					right: user
-				};
-				const color: Uint8Array = _mintUnshieldedToken(context, domain_sep, amount, recipient);
-				_receiveUnshielded(context, color, 10n);
-				__compactRuntime.assert(_unshieldedBalanceGte(context, color, 0n), "balance check");
-				const bal: bigint = _unshieldedBalance(context, color);
-				_sendUnshielded(context, color, 5n, recipient);
-				return {
-					result: [color, bal],
-					context
-				};
-			},
-			inspect_caller: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>> => {
-				return {
-					result: __compactRuntime.kernel.caller(context),
-					context
-				};
-			}
+			check_time_window: this.impureCircuits.check_time_window,
+			mint_shielded_reward: this.impureCircuits.mint_shielded_reward,
+			manage_unshielded: this.impureCircuits.manage_unshielded,
+			inspect_caller: this.impureCircuits.inspect_caller
 		};
 	}
 	initialState(context: __compactRuntime.ConstructorContext<T>, unlock_time: bigint): __compactRuntime.ConstructorResult<T> {
-		__compactRuntime.writeCell(context, 0, unlock_time);
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [{
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(8);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 8
+						}
+					}]
+				}
+			}, {
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(8);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 8
+						}
+					}]
+				}
+			}]
+		});
+		const __mod = __compactRuntime.MAX_FIELD + 1n;
+		const __w0 = unlock_time;
+		__compactRuntime.assert(__w0 < 1n << 64n, "integer out of range");
+		const __lreads_1 = __compactRuntime.queryLedger(context, [
+			{ push: {
+				storage: false,
+				value: {
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(1);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 1
+							}
+						}]
+					}
+				}
+			} },
+			{ push: {
+				storage: true,
+				value: {
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(8);
+							__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 8), 0);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 8
+							}
+						}]
+					}
+				}
+			} },
+			{ ins: {
+				cached: false,
+				n: 1
+			} }
+		]);
 		return __compactRuntime.emptyContractState(context);
 	}
 }
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
-function _blockTimeGte(context, time) {
-	return !_blockTimeLt(context, time);
-}
-function _blockTimeLt(context, time) {
-	return __compactRuntime.kernel.blockTimeLessThan(context, time);
-}
-function _blockTimeLte(context, time) {
-	return !_blockTimeGt(context, time);
-}
-function _blockTimeGt(context, time) {
-	return __compactRuntime.kernel.blockTimeGreaterThan(context, time);
-}
-function _evolveNonce(index, nonce) {
-	return __compactRuntime.upgradeFromTransient(__compactRuntime.transientHash([
-		new Uint8Array([
-			109,
-			105,
-			100,
-			110,
-			105,
-			103,
-			104,
-			116,
-			58,
-			107,
-			101,
-			114,
-			110,
-			101,
-			108,
-			58,
-			110,
-			111,
-			110,
-			99,
-			101,
-			95,
-			101,
-			118,
-			111,
-			108,
-			118,
-			101
-		]),
-		index,
-		__compactRuntime.degradeToTransient(nonce)
-	]));
-}
-function _mintShieldedToken(context, domain_sep, value, nonce, recipient) {
-	const coin = {
-		nonce,
-		color: _tokenType(domain_sep, __compactRuntime.kernel.self(context)),
-		value
-	};
-	__compactRuntime.kernel.mintShielded(context, domain_sep, value);
-	__compactRuntime.createZswapOutput(context, coin, recipient);
-	const cm = _coinCommitment(coin, recipient);
-	__compactRuntime.kernel.claimZswapCoinSpend(context, cm);
-	if (!recipient.is_left && __compactRuntime.equal(recipient.right.bytes, __compactRuntime.kernel.self(context).bytes)) {
-		__compactRuntime.kernel.claimZswapCoinReceive(context, cm);
-	}
-	return coin;
-}
-function _mintUnshieldedToken(context, domainSep, amount, recipient) {
-	__compactRuntime.kernel.mintUnshielded(context, domainSep, amount);
-	const color = _tokenType(domainSep, __compactRuntime.kernel.self(context));
-	__compactRuntime.kernel.claimUnshieldedCoinSpend(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, recipient, amount);
-	if (recipient.is_left && __compactRuntime.equal(recipient.left.bytes, __compactRuntime.kernel.self(context).bytes)) {
-		__compactRuntime.kernel.incUnshieldedInputs(context, {
-			is_left: true,
-			left: color,
-			right: new Uint8Array(32)
-		}, amount);
-	}
-	return color;
-}
-function _receiveUnshielded(context, color, amount) {
-	__compactRuntime.kernel.incUnshieldedInputs(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, amount);
-}
-function _unshieldedBalanceGte(context, color, amount) {
-	return !_unshieldedBalanceLt(context, color, amount);
-}
-function _unshieldedBalance(context, color) {
-	return __compactRuntime.kernel.balance(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	});
-}
-function _sendUnshielded(context, color, amount, recipient) {
-	__compactRuntime.kernel.incUnshieldedOutputs(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, amount);
-	__compactRuntime.kernel.claimUnshieldedCoinSpend(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, recipient, amount);
-	if (recipient.is_left && __compactRuntime.equal(recipient.left.bytes, __compactRuntime.kernel.self(context).bytes)) {
-		__compactRuntime.kernel.incUnshieldedInputs(context, {
-			is_left: true,
-			left: color,
-			right: new Uint8Array(32)
-		}, amount);
-	}
-}
-function _tokenType(domain_sep, contractAddress) {
-	return __compactRuntime.persistentCommit([domain_sep, contractAddress.bytes], new Uint8Array([
-		109,
-		105,
-		100,
-		110,
-		105,
-		103,
-		104,
-		116,
-		58,
-		100,
-		101,
-		114,
-		105,
-		118,
-		101,
-		95,
-		116,
-		111,
-		107,
-		101,
-		110,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0
-	]));
-}
-function _coinCommitment(coin, recipient) {
-	return __compactRuntime.persistentHash({
-		domain_sep: new Uint8Array([
-			109,
-			105,
-			100,
-			110,
-			105,
-			103,
-			104,
-			116,
-			58,
-			122,
-			115,
-			119,
-			97,
-			112,
-			45,
-			99,
-			99,
-			91,
-			118,
-			49,
-			93
-		]),
-		info: coin,
-		dataType: recipient.is_left,
-		data: recipient.is_left ? recipient.left.bytes : recipient.right.bytes
-	});
-}
-function _unshieldedBalanceLt(context, color, amount) {
-	return __compactRuntime.kernel.balanceLessThan(context, {
-		is_left: true,
-		left: color,
-		right: new Uint8Array(32)
-	}, amount);
-}
 export const pureCircuits = {};
 export const ledger = (state) => {
 	return {
-		deadline: __compactRuntime.decodeCell(state, 0),
+		deadline: __compactRuntime.decodeCell(state, 0, new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8)),
 		minted_batches: __compactRuntime.decodeCounter(state, 1)
 	};
 };
@@ -651,127 +1798,1652 @@ export class Contract {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			check_time_window: (context, now_bound) => {
-				__compactRuntime.assert(_blockTimeGte(context, __compactRuntime.readCell(context, 0)), "too early");
-				__compactRuntime.assert(_blockTimeLt(context, now_bound), "window expired");
-				__compactRuntime.assert(!__compactRuntime.counterLessThan(context, 1, 0n), "counter non-negative");
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __w0 = now_bound;
+				__compactRuntime.assert(__w0 < 1n << 64n, "integer out of range");
+				let __w1 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					{ popeq: {
+						cached: false,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w1 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 8));
+				let __w2 = 0n;
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_2_0_1 = new Uint8Array(__lreads_2[0].value[0]);
+				__w2 = __compactRuntime.leBytesToBigInt(__la_2_0_1.subarray(0, 1));
+				const __w3 = __w2 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w3 === 1n, "too early");
+				let __w4 = 0n;
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_3_0_1 = new Uint8Array(__lreads_3[0].value[0]);
+				__w4 = __compactRuntime.leBytesToBigInt(__la_3_0_1.subarray(0, 1));
+				__compactRuntime.assert(__w4 === 1n, "window expired");
+				let __w5 = 0n;
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
+				__w5 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 1));
+				const __w6 = __w5 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w6 === 1n, "counter non-negative");
+				let __w7 = 0n;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ dup: { n: 3 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [2]
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_5_0_1 = new Uint8Array(__lreads_5[0].value[0]);
+				__w7 = __compactRuntime.leBytesToBigInt(__la_5_0_1.subarray(0, 1));
+				const __w8 = __w7 !== 0n ? 0n : 1n;
+				let __w9 = 0n;
+				if (__w8 !== 0n) {
+					const __lreads_6 = __compactRuntime.queryLedger(context, [
+						{ push: {
+							storage: false,
+							value: {
+								tag: "cell",
+								content: {
+									value: [__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(8);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+										return __ab;
+									})())],
+									alignment: [{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 8
+										}
+									}]
+								}
+							}
+						} },
+						{ dup: { n: 3 } },
+						{ idx: {
+							cached: true,
+							pushPath: false,
+							path: [2]
+						} },
+						"lt",
+						{ popeq: {
+							cached: true,
+							result: null
+						} }
+					]);
+					const __la_6_0_1 = new Uint8Array(__lreads_6[0].value[0]);
+					__w9 = __compactRuntime.leBytesToBigInt(__la_6_0_1.subarray(0, 1));
+				}
+				const __w10 = __w8 !== 0n ? __w9 : 0n;
 				return {
-					result: _blockTimeLte(context, now_bound) && _blockTimeGt(context, 0n),
+					result: __w10 !== 0n,
 					context
 				};
 			},
 			mint_shielded_reward: (context, domain_sep, amount, seed) => {
-				const pk = __compactRuntime.ownPublicKey(context);
-				const nonce = _evolveNonce(0n, seed);
-				const recipient = {
-					is_left: true,
-					left: pk,
-					right: { bytes: new Uint8Array(32) }
-				};
-				const coin = _mintShieldedToken(context, domain_sep, amount, nonce, recipient);
-				__compactRuntime.queryLedger(context, [
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = domain_sep;
+				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
+				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				const __w2 = amount;
+				const __ut_2 = seed;
+				const __w3 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(31, 32));
+				const __w4 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(0, 31));
+				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
+				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w4 < 1n << 248n, "integer out of range");
+				let __w5 = 0n;
+				let __w6 = 0n;
+				const __wres_1 = __compactRuntime.ownPublicKey(context);
+				const __ut_3 = __wres_1;
+				const __ut_4 = __ut_3.bytes;
+				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(31, 32));
+				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(0, 31));
+				__w5 = __w1010000;
+				__w6 = __w1010001;
+				const __w7 = __compactRuntime.transientHash([
+					BigInt("0x65766c6f76655f65636e6f6e3a6c656e72656b3a746867696e64696d"),
+					0n,
+					__w4
+				]);
+				const __w8 = __w7 >> 248n;
+				const __w9 = __w7 & (1n << 248n) - 1n;
+				let __w10 = 0n;
+				let __w11 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [0]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w10 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(31, 32));
+				__w11 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 31));
+				const __w12 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x6e656b6f745f6576697265643a746867696e64696d"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w13 = __compactRuntime.leBytesToBigInt(__w12.subarray(0, 31));
+				const __w14 = __compactRuntime.leBytesToBigInt(__w12.subarray(31));
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __wres_2 = __compactRuntime.createZswapOutput(context, {
+					nonce: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __out;
+					})(),
+					color: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+						return __out;
+					})(),
+					value: __w2
+				}, {
+					is_left: 1n !== 0n,
+					left: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __out;
+					})() },
+					right: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __out;
+					})() }
+				});
+				const __ut_5 = __wres_2;
+				const __w15 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(21);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x5d31765b63632d706177737a3a746867696e64696d"), 21), 0);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(16);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 16), 0);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(1);
+						__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w16 = __compactRuntime.leBytesToBigInt(__w15.subarray(0, 31));
+				const __w17 = __compactRuntime.leBytesToBigInt(__w15.subarray(31));
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w16, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w17, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: false,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
 						pushPath: true,
-						path: 1
+						path: [1]
 					} },
-					{ addi: { immediate: 1 } },
+					{ addi: { immediate: Number(1n) } },
 					{ ins: {
 						cached: true,
 						n: 1
 					} }
 				]);
-				__compactRuntime.kernel.checkpoint(context);
+				const __lreads_5 = __compactRuntime.queryLedger(context, ["ckpt"]);
 				return {
-					result: coin,
+					result: {
+						nonce: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+							return __out;
+						})(),
+						color: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+							return __out;
+						})(),
+						value: __w2
+					},
 					context
 				};
 			},
 			manage_unshielded: (context, domain_sep, amount, user) => {
-				const recipient = {
-					is_left: false,
-					left: { bytes: new Uint8Array(32) },
-					right: user
-				};
-				const color = _mintUnshieldedToken(context, domain_sep, amount, recipient);
-				_receiveUnshielded(context, color, 10n);
-				__compactRuntime.assert(_unshieldedBalanceGte(context, color, 0n), "balance check");
-				const bal = _unshieldedBalance(context, color);
-				_sendUnshielded(context, color, 5n, recipient);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = domain_sep;
+				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
+				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				const __w2 = amount;
+				const __ut_2 = user;
+				const __ut_3 = __ut_2.bytes;
+				const __w3 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
+				const __w4 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
+				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w4 < 1n << 248n, "integer out of range");
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [5]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				let __w5 = 0n;
+				let __w6 = 0n;
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [0]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_2_0_1 = new Uint8Array(__lreads_2[0].value[0]);
+				__w5 = __compactRuntime.leBytesToBigInt(__la_2_0_1.subarray(31, 32));
+				__w6 = __compactRuntime.leBytesToBigInt(__la_2_0_1.subarray(0, 31));
+				const __w7 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x6e656b6f745f6576697265643a746867696e64696d"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w8 = __compactRuntime.leBytesToBigInt(__w7.subarray(0, 31));
+				const __w9 = __compactRuntime.leBytesToBigInt(__w7.subarray(31));
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [8]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [6]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(10n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				let __w10 = 0n;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [5]
+					} },
+					{ dup: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					"member",
+					{ branch: { skip: 3 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ jmp: { skip: 1 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{
+							tag: "value",
+							value: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					"lt",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_5_0_1 = new Uint8Array(__lreads_5[0].value[0]);
+				__w10 = __compactRuntime.leBytesToBigInt(__la_5_0_1.subarray(0, 1));
+				const __w11 = __w10 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w11 === 1n, "balance check");
+				let __w12 = 0n;
+				const __lreads_6 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [5]
+					} },
+					{ dup: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					"member",
+					{ branch: { skip: 3 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ jmp: { skip: 1 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{
+							tag: "value",
+							value: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_6_0_1 = new Uint8Array(__lreads_6[0].value[0]);
+				__w12 = __compactRuntime.leBytesToBigInt(__la_6_0_1.subarray(0, 16));
+				const __lreads_7 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [7]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(5n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
+				const __lreads_8 = __compactRuntime.queryLedger(context, [
+					{ swap: { n: 0 } },
+					{ idx: {
+						cached: true,
+						pushPath: true,
+						path: [8]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ dup: { n: 1 } },
+					{ dup: { n: 1 } },
+					"member",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(16);
+									__ab.set(__compactRuntime.bigIntToLeBytes(5n, 16), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 16
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					"neg",
+					{ branch: { skip: 4 } },
+					{ dup: { n: 2 } },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [{ tag: "stack" }]
+					} },
+					"add",
+					{ ins: {
+						cached: true,
+						n: 2
+					} },
+					{ swap: { n: 0 } }
+				]);
 				return {
-					result: [color, bal],
+					result: [(() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+						return __out;
+					})(), __w12],
 					context
 				};
 			},
 			inspect_caller: (context) => {
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				let __w0 = 0n;
+				let __w1 = 0n;
+				let __w2 = 0n;
+				let __w3 = 0n;
+				let __w4 = 0n;
+				let __w5 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: true,
+						pushPath: false,
+						path: [6]
+					} },
+					{ dup: { n: 0 } },
+					"type",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					"eq",
+					{ branch: { skip: 4 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ concat: {
+						cached: false,
+						n: 80
+					} },
+					{ jmp: { skip: 2 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})()),
+									__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(32);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+										return __ab;
+									})())
+								],
+								alignment: [
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									},
+									{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 32
+										}
+									}
+								]
+							}
+						}
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				const __la_1_0_2 = new Uint8Array(__lreads_1[0].value[1]);
+				const __la_1_0_3 = new Uint8Array(__lreads_1[0].value[2]);
+				const __la_1_0_4 = new Uint8Array(__lreads_1[0].value[3]);
+				__w0 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				__w1 = __compactRuntime.leBytesToBigInt(__la_1_0_2.subarray(0, 1));
+				__w2 = __compactRuntime.leBytesToBigInt(__la_1_0_3.subarray(31, 32));
+				__w3 = __compactRuntime.leBytesToBigInt(__la_1_0_3.subarray(0, 31));
+				__w4 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(31, 32));
+				__w5 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(0, 31));
 				return {
-					result: __compactRuntime.kernel.caller(context),
+					result: {
+						is_some: __w0 !== 0n,
+						value: {
+							is_left: __w1 !== 0n,
+							left: { bytes: (() => {
+								const __out = new Uint8Array(32);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+								return __out;
+							})() },
+							right: { bytes: (() => {
+								const __out = new Uint8Array(32);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
+								__out.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
+								return __out;
+							})() }
+						}
+					},
 					context
 				};
 			}
 		};
 		this.circuits = {
-			check_time_window: (context, now_bound) => {
-				__compactRuntime.assert(_blockTimeGte(context, __compactRuntime.readCell(context, 0)), "too early");
-				__compactRuntime.assert(_blockTimeLt(context, now_bound), "window expired");
-				__compactRuntime.assert(!__compactRuntime.counterLessThan(context, 1, 0n), "counter non-negative");
-				return {
-					result: _blockTimeLte(context, now_bound) && _blockTimeGt(context, 0n),
-					context
-				};
-			},
-			mint_shielded_reward: (context, domain_sep, amount, seed) => {
-				const pk = __compactRuntime.ownPublicKey(context);
-				const nonce = _evolveNonce(0n, seed);
-				const recipient = {
-					is_left: true,
-					left: pk,
-					right: { bytes: new Uint8Array(32) }
-				};
-				const coin = _mintShieldedToken(context, domain_sep, amount, nonce, recipient);
-				__compactRuntime.queryLedger(context, [
-					{ idx: {
-						cached: false,
-						pushPath: true,
-						path: 1
-					} },
-					{ addi: { immediate: 1 } },
-					{ ins: {
-						cached: true,
-						n: 1
-					} }
-				]);
-				__compactRuntime.kernel.checkpoint(context);
-				return {
-					result: coin,
-					context
-				};
-			},
-			manage_unshielded: (context, domain_sep, amount, user) => {
-				const recipient = {
-					is_left: false,
-					left: { bytes: new Uint8Array(32) },
-					right: user
-				};
-				const color = _mintUnshieldedToken(context, domain_sep, amount, recipient);
-				_receiveUnshielded(context, color, 10n);
-				__compactRuntime.assert(_unshieldedBalanceGte(context, color, 0n), "balance check");
-				const bal = _unshieldedBalance(context, color);
-				_sendUnshielded(context, color, 5n, recipient);
-				return {
-					result: [color, bal],
-					context
-				};
-			},
-			inspect_caller: (context) => {
-				return {
-					result: __compactRuntime.kernel.caller(context),
-					context
-				};
-			}
+			check_time_window: this.impureCircuits.check_time_window,
+			mint_shielded_reward: this.impureCircuits.mint_shielded_reward,
+			manage_unshielded: this.impureCircuits.manage_unshielded,
+			inspect_caller: this.impureCircuits.inspect_caller
 		};
 	}
 	initialState(context, unlock_time) {
-		__compactRuntime.writeCell(context, 0, unlock_time);
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [{
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(8);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 8
+						}
+					}]
+				}
+			}, {
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(8);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 8
+						}
+					}]
+				}
+			}]
+		});
+		const __mod = __compactRuntime.MAX_FIELD + 1n;
+		const __w0 = unlock_time;
+		__compactRuntime.assert(__w0 < 1n << 64n, "integer out of range");
+		const __lreads_1 = __compactRuntime.queryLedger(context, [
+			{ push: {
+				storage: false,
+				value: {
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(1);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 1
+							}
+						}]
+					}
+				}
+			} },
+			{ push: {
+				storage: true,
+				value: {
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(8);
+							__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 8), 0);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 8
+							}
+						}]
+					}
+				}
+			} },
+			{ ins: {
+				cached: false,
+				n: 1
+			} }
+		]);
 		return __compactRuntime.emptyContractState(context);
 	}
 }

@@ -110,91 +110,6 @@ type public_key = {
 	zk: zk_public_key;
 	encryption: Uint8Array;
 };
-function _derive_nullifier(coin: coin_info, sk: zk_secret_key): nullifier {
-	return { bytes: __compactRuntime.persistentHash([
-		new Uint8Array([
-			108,
-			97,
-			114,
-			101,
-			115,
-			58,
-			122,
-			101,
-			114,
-			111,
-			99,
-			97,
-			115,
-			104,
-			58,
-			99,
-			111,
-			109,
-			109,
-			105,
-			116,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0
-		]),
-		coin.nonce.bytes,
-		coin.opening.bytes,
-		sk.bytes
-	]) };
-}
-function _derive_zk_public_key(sk: zk_secret_key): zk_public_key {
-	return { bytes: __compactRuntime.persistentHash(sk.bytes) };
-}
-function _commitment_from_coin_info(coin: coin_info, pk: zk_public_key): commitment {
-	return { bytes: __compactRuntime.persistentHash([
-		new Uint8Array([
-			108,
-			97,
-			114,
-			101,
-			115,
-			58,
-			122,
-			101,
-			114,
-			111,
-			99,
-			97,
-			115,
-			104,
-			58,
-			99,
-			111,
-			109,
-			109,
-			105,
-			116,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0
-		]),
-		coin.nonce.bytes,
-		coin.opening.bytes,
-		pk.bytes
-	]) };
-}
 export type Witnesses<T> = {
 	private$zk_secret_key(context: __compactRuntime.WitnessContext<Ledger, T>): [T, zk_secret_key];
 	private$remove_coin(context: __compactRuntime.WitnessContext<Ledger, T>, coin: coin_info): [T, []];
@@ -229,31 +144,983 @@ export class Contract<
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			spend: (context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): __compactRuntime.CircuitResults<T, []> => {
-				const source_secret_key: zk_secret_key = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
-				const old_nullifier: nullifier = _derive_nullifier(input_coin, source_secret_key);
-				__compactRuntime.assert(!__compactRuntime.setMember(context, 0, old_nullifier), "spend: Coin already spent");
-				__compactRuntime.setInsert(context, 0, old_nullifier);
-				const source_public_key: zk_public_key = _derive_zk_public_key(source_secret_key);
-				const old_commitment: commitment = _commitment_from_coin_info(input_coin, source_public_key);
-				const commitment_path: __compactRuntime.MerkleTreePath<commitment> = __compactRuntime.callWitness(this.witnesses.context$path_of, context, old_commitment);
-				__compactRuntime.assert(__compactRuntime.historicMerkleTreeCheckRoot(context, 1, __compactRuntime.merkleTreePathRoot(commitment_path)) && __compactRuntime.equal(old_commitment, commitment_path.leaf), "spend: Illegal state: merkle path not recognized by public state");
-				const fresh_coin_info: coin_info = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const fresh_commitment: commitment = _commitment_from_coin_info(fresh_coin_info, dest_public_key.zk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, fresh_commitment);
-				const ciphertext: Uint8Array = __compactRuntime.callWitness(this.witnesses.context$encrypt, context, dest_public_key.encryption, fresh_coin_info);
-				__compactRuntime.writeCell(context, 2, ciphertext);
-				__compactRuntime.callWitness(this.witnesses.private$remove_coin, context, input_coin);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = dest_public_key;
+				const __ut_2 = __ut_1.zk;
+				const __ut_3 = __ut_2.bytes;
+				const __w0 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
+				const __w1 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				const __h0 = __ut_1.encryption;
+				const __w2 = 0n;
+				const __ut_4 = input_coin;
+				const __ut_5 = __ut_4.nonce;
+				const __ut_6 = __ut_5.bytes;
+				const __w3 = __compactRuntime.leBytesToBigInt(__ut_6.subarray(31, 32));
+				const __w4 = __compactRuntime.leBytesToBigInt(__ut_6.subarray(0, 31));
+				const __ut_7 = __ut_4.opening;
+				const __ut_8 = __ut_7.bytes;
+				const __w5 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(31, 32));
+				const __w6 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(0, 31));
+				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w4 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w5 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w6 < 1n << 248n, "integer out of range");
+				let __w7 = 0n;
+				let __w8 = 0n;
+				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
+				const __ut_9 = __wres_1;
+				const __ut_10 = __ut_9.bytes;
+				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_10.subarray(31, 32));
+				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_10.subarray(0, 31));
+				__w7 = __w1010000;
+				__w8 = __w1010001;
+				const __w9 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w7, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w10 = __compactRuntime.leBytesToBigInt(__w9.subarray(0, 31));
+				const __w11 = __compactRuntime.leBytesToBigInt(__w9.subarray(31));
+				let __w12 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					"member",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w12 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w13 = __w12 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w13 === 1n, "spend: Coin already spent");
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __w14 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w7, 1), 31);
+					return __ab;
+				})()]);
+				const __w15 = __compactRuntime.leBytesToBigInt(__w14.subarray(0, 31));
+				const __w16 = __compactRuntime.leBytesToBigInt(__w14.subarray(31));
+				const __w17 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w15, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w16, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w18 = __compactRuntime.leBytesToBigInt(__w17.subarray(0, 31));
+				const __w19 = __compactRuntime.leBytesToBigInt(__w17.subarray(31));
+				let __w20 = 0n;
+				let __w21 = 0n;
+				let __w22 = 0n;
+				let __w23 = 0n;
+				let __w24 = 0n;
+				let __w25 = 0n;
+				let __w26 = 0n;
+				let __w27 = 0n;
+				let __w28 = 0n;
+				let __w29 = 0n;
+				let __w30 = 0n;
+				let __w31 = 0n;
+				let __w32 = 0n;
+				let __w33 = 0n;
+				let __w34 = 0n;
+				let __w35 = 0n;
+				let __w36 = 0n;
+				let __w37 = 0n;
+				let __w38 = 0n;
+				let __w39 = 0n;
+				let __w40 = 0n;
+				let __w41 = 0n;
+				let __w42 = 0n;
+				let __w43 = 0n;
+				let __w44 = 0n;
+				let __w45 = 0n;
+				let __w46 = 0n;
+				let __w47 = 0n;
+				let __w48 = 0n;
+				let __w49 = 0n;
+				let __w50 = 0n;
+				let __w51 = 0n;
+				let __w52 = 0n;
+				let __w53 = 0n;
+				let __w54 = 0n;
+				let __w55 = 0n;
+				let __w56 = 0n;
+				let __w57 = 0n;
+				let __w58 = 0n;
+				let __w59 = 0n;
+				let __w60 = 0n;
+				let __w61 = 0n;
+				let __w62 = 0n;
+				let __w63 = 0n;
+				let __w64 = 0n;
+				let __w65 = 0n;
+				let __w66 = 0n;
+				let __w67 = 0n;
+				let __w68 = 0n;
+				let __w69 = 0n;
+				let __w70 = 0n;
+				let __w71 = 0n;
+				let __w72 = 0n;
+				let __w73 = 0n;
+				let __w74 = 0n;
+				let __w75 = 0n;
+				let __w76 = 0n;
+				let __w77 = 0n;
+				let __w78 = 0n;
+				let __w79 = 0n;
+				let __w80 = 0n;
+				let __w81 = 0n;
+				let __w82 = 0n;
+				let __w83 = 0n;
+				let __w84 = 0n;
+				let __w85 = 0n;
+				const __wres_2 = __compactRuntime.callWitness(this.witnesses.context$path_of, context, { bytes: (() => {
+					const __out = new Uint8Array(32);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w18, 31), 0);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w19, 1), 31);
+					return __out;
+				})() });
+				const __ut_11 = __wres_2;
+				const __ut_12 = __ut_11.leaf;
+				const __ut_13 = __ut_12.bytes;
+				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_13.subarray(31, 32));
+				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_13.subarray(0, 31));
+				const __ut_14 = __ut_11.path;
+				const __ut_15 = __ut_14[0];
+				const __ut_16 = __ut_15.sibling;
+				const __w1020002 = __ut_16.field;
+				const __w1020003 = __ut_15.goes_left ? 1n : 0n;
+				const __ut_17 = __ut_14[1];
+				const __ut_18 = __ut_17.sibling;
+				const __w1020004 = __ut_18.field;
+				const __w1020005 = __ut_17.goes_left ? 1n : 0n;
+				const __ut_19 = __ut_14[2];
+				const __ut_20 = __ut_19.sibling;
+				const __w1020006 = __ut_20.field;
+				const __w1020007 = __ut_19.goes_left ? 1n : 0n;
+				const __ut_21 = __ut_14[3];
+				const __ut_22 = __ut_21.sibling;
+				const __w1020008 = __ut_22.field;
+				const __w1020009 = __ut_21.goes_left ? 1n : 0n;
+				const __ut_23 = __ut_14[4];
+				const __ut_24 = __ut_23.sibling;
+				const __w1020010 = __ut_24.field;
+				const __w1020011 = __ut_23.goes_left ? 1n : 0n;
+				const __ut_25 = __ut_14[5];
+				const __ut_26 = __ut_25.sibling;
+				const __w1020012 = __ut_26.field;
+				const __w1020013 = __ut_25.goes_left ? 1n : 0n;
+				const __ut_27 = __ut_14[6];
+				const __ut_28 = __ut_27.sibling;
+				const __w1020014 = __ut_28.field;
+				const __w1020015 = __ut_27.goes_left ? 1n : 0n;
+				const __ut_29 = __ut_14[7];
+				const __ut_30 = __ut_29.sibling;
+				const __w1020016 = __ut_30.field;
+				const __w1020017 = __ut_29.goes_left ? 1n : 0n;
+				const __ut_31 = __ut_14[8];
+				const __ut_32 = __ut_31.sibling;
+				const __w1020018 = __ut_32.field;
+				const __w1020019 = __ut_31.goes_left ? 1n : 0n;
+				const __ut_33 = __ut_14[9];
+				const __ut_34 = __ut_33.sibling;
+				const __w1020020 = __ut_34.field;
+				const __w1020021 = __ut_33.goes_left ? 1n : 0n;
+				const __ut_35 = __ut_14[10];
+				const __ut_36 = __ut_35.sibling;
+				const __w1020022 = __ut_36.field;
+				const __w1020023 = __ut_35.goes_left ? 1n : 0n;
+				const __ut_37 = __ut_14[11];
+				const __ut_38 = __ut_37.sibling;
+				const __w1020024 = __ut_38.field;
+				const __w1020025 = __ut_37.goes_left ? 1n : 0n;
+				const __ut_39 = __ut_14[12];
+				const __ut_40 = __ut_39.sibling;
+				const __w1020026 = __ut_40.field;
+				const __w1020027 = __ut_39.goes_left ? 1n : 0n;
+				const __ut_41 = __ut_14[13];
+				const __ut_42 = __ut_41.sibling;
+				const __w1020028 = __ut_42.field;
+				const __w1020029 = __ut_41.goes_left ? 1n : 0n;
+				const __ut_43 = __ut_14[14];
+				const __ut_44 = __ut_43.sibling;
+				const __w1020030 = __ut_44.field;
+				const __w1020031 = __ut_43.goes_left ? 1n : 0n;
+				const __ut_45 = __ut_14[15];
+				const __ut_46 = __ut_45.sibling;
+				const __w1020032 = __ut_46.field;
+				const __w1020033 = __ut_45.goes_left ? 1n : 0n;
+				const __ut_47 = __ut_14[16];
+				const __ut_48 = __ut_47.sibling;
+				const __w1020034 = __ut_48.field;
+				const __w1020035 = __ut_47.goes_left ? 1n : 0n;
+				const __ut_49 = __ut_14[17];
+				const __ut_50 = __ut_49.sibling;
+				const __w1020036 = __ut_50.field;
+				const __w1020037 = __ut_49.goes_left ? 1n : 0n;
+				const __ut_51 = __ut_14[18];
+				const __ut_52 = __ut_51.sibling;
+				const __w1020038 = __ut_52.field;
+				const __w1020039 = __ut_51.goes_left ? 1n : 0n;
+				const __ut_53 = __ut_14[19];
+				const __ut_54 = __ut_53.sibling;
+				const __w1020040 = __ut_54.field;
+				const __w1020041 = __ut_53.goes_left ? 1n : 0n;
+				const __ut_55 = __ut_14[20];
+				const __ut_56 = __ut_55.sibling;
+				const __w1020042 = __ut_56.field;
+				const __w1020043 = __ut_55.goes_left ? 1n : 0n;
+				const __ut_57 = __ut_14[21];
+				const __ut_58 = __ut_57.sibling;
+				const __w1020044 = __ut_58.field;
+				const __w1020045 = __ut_57.goes_left ? 1n : 0n;
+				const __ut_59 = __ut_14[22];
+				const __ut_60 = __ut_59.sibling;
+				const __w1020046 = __ut_60.field;
+				const __w1020047 = __ut_59.goes_left ? 1n : 0n;
+				const __ut_61 = __ut_14[23];
+				const __ut_62 = __ut_61.sibling;
+				const __w1020048 = __ut_62.field;
+				const __w1020049 = __ut_61.goes_left ? 1n : 0n;
+				const __ut_63 = __ut_14[24];
+				const __ut_64 = __ut_63.sibling;
+				const __w1020050 = __ut_64.field;
+				const __w1020051 = __ut_63.goes_left ? 1n : 0n;
+				const __ut_65 = __ut_14[25];
+				const __ut_66 = __ut_65.sibling;
+				const __w1020052 = __ut_66.field;
+				const __w1020053 = __ut_65.goes_left ? 1n : 0n;
+				const __ut_67 = __ut_14[26];
+				const __ut_68 = __ut_67.sibling;
+				const __w1020054 = __ut_68.field;
+				const __w1020055 = __ut_67.goes_left ? 1n : 0n;
+				const __ut_69 = __ut_14[27];
+				const __ut_70 = __ut_69.sibling;
+				const __w1020056 = __ut_70.field;
+				const __w1020057 = __ut_69.goes_left ? 1n : 0n;
+				const __ut_71 = __ut_14[28];
+				const __ut_72 = __ut_71.sibling;
+				const __w1020058 = __ut_72.field;
+				const __w1020059 = __ut_71.goes_left ? 1n : 0n;
+				const __ut_73 = __ut_14[29];
+				const __ut_74 = __ut_73.sibling;
+				const __w1020060 = __ut_74.field;
+				const __w1020061 = __ut_73.goes_left ? 1n : 0n;
+				const __ut_75 = __ut_14[30];
+				const __ut_76 = __ut_75.sibling;
+				const __w1020062 = __ut_76.field;
+				const __w1020063 = __ut_75.goes_left ? 1n : 0n;
+				const __ut_77 = __ut_14[31];
+				const __ut_78 = __ut_77.sibling;
+				const __w1020064 = __ut_78.field;
+				const __w1020065 = __ut_77.goes_left ? 1n : 0n;
+				__w20 = __w1020000;
+				__w21 = __w1020001;
+				__w22 = __w1020002;
+				__w23 = __w1020003;
+				__w24 = __w1020004;
+				__w25 = __w1020005;
+				__w26 = __w1020006;
+				__w27 = __w1020007;
+				__w28 = __w1020008;
+				__w29 = __w1020009;
+				__w30 = __w1020010;
+				__w31 = __w1020011;
+				__w32 = __w1020012;
+				__w33 = __w1020013;
+				__w34 = __w1020014;
+				__w35 = __w1020015;
+				__w36 = __w1020016;
+				__w37 = __w1020017;
+				__w38 = __w1020018;
+				__w39 = __w1020019;
+				__w40 = __w1020020;
+				__w41 = __w1020021;
+				__w42 = __w1020022;
+				__w43 = __w1020023;
+				__w44 = __w1020024;
+				__w45 = __w1020025;
+				__w46 = __w1020026;
+				__w47 = __w1020027;
+				__w48 = __w1020028;
+				__w49 = __w1020029;
+				__w50 = __w1020030;
+				__w51 = __w1020031;
+				__w52 = __w1020032;
+				__w53 = __w1020033;
+				__w54 = __w1020034;
+				__w55 = __w1020035;
+				__w56 = __w1020036;
+				__w57 = __w1020037;
+				__w58 = __w1020038;
+				__w59 = __w1020039;
+				__w60 = __w1020040;
+				__w61 = __w1020041;
+				__w62 = __w1020042;
+				__w63 = __w1020043;
+				__w64 = __w1020044;
+				__w65 = __w1020045;
+				__w66 = __w1020046;
+				__w67 = __w1020047;
+				__w68 = __w1020048;
+				__w69 = __w1020049;
+				__w70 = __w1020050;
+				__w71 = __w1020051;
+				__w72 = __w1020052;
+				__w73 = __w1020053;
+				__w74 = __w1020054;
+				__w75 = __w1020055;
+				__w76 = __w1020056;
+				__w77 = __w1020057;
+				__w78 = __w1020058;
+				__w79 = __w1020059;
+				__w80 = __w1020060;
+				__w81 = __w1020061;
+				__w82 = __w1020062;
+				__w83 = __w1020063;
+				__w84 = __w1020064;
+				__w85 = __w1020065;
+				const __w86 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(6);
+					__ab.set(__compactRuntime.bigIntToLeBytes(114814046069869n, 6), 0);
+					return __ab;
+				})(), (() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w21, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w20, 1), 31);
+					return __ab;
+				})()]);
+				const __w87 = __compactRuntime.leBytesToBigInt(__w86.subarray(0, 31));
+				const __w88 = __compactRuntime.leBytesToBigInt(__w86.subarray(31));
+				const __w89 = __w23 !== 0n ? __w87 : __w22;
+				const __w90 = __w23 !== 0n ? __w22 : __w87;
+				const __w91 = __compactRuntime.transientHash([__w89, __w90]);
+				const __w92 = __w25 !== 0n ? __w91 : __w24;
+				const __w93 = __w25 !== 0n ? __w24 : __w91;
+				const __w94 = __compactRuntime.transientHash([__w92, __w93]);
+				const __w95 = __w27 !== 0n ? __w94 : __w26;
+				const __w96 = __w27 !== 0n ? __w26 : __w94;
+				const __w97 = __compactRuntime.transientHash([__w95, __w96]);
+				const __w98 = __w29 !== 0n ? __w97 : __w28;
+				const __w99 = __w29 !== 0n ? __w28 : __w97;
+				const __w100 = __compactRuntime.transientHash([__w98, __w99]);
+				const __w101 = __w31 !== 0n ? __w100 : __w30;
+				const __w102 = __w31 !== 0n ? __w30 : __w100;
+				const __w103 = __compactRuntime.transientHash([__w101, __w102]);
+				const __w104 = __w33 !== 0n ? __w103 : __w32;
+				const __w105 = __w33 !== 0n ? __w32 : __w103;
+				const __w106 = __compactRuntime.transientHash([__w104, __w105]);
+				const __w107 = __w35 !== 0n ? __w106 : __w34;
+				const __w108 = __w35 !== 0n ? __w34 : __w106;
+				const __w109 = __compactRuntime.transientHash([__w107, __w108]);
+				const __w110 = __w37 !== 0n ? __w109 : __w36;
+				const __w111 = __w37 !== 0n ? __w36 : __w109;
+				const __w112 = __compactRuntime.transientHash([__w110, __w111]);
+				const __w113 = __w39 !== 0n ? __w112 : __w38;
+				const __w114 = __w39 !== 0n ? __w38 : __w112;
+				const __w115 = __compactRuntime.transientHash([__w113, __w114]);
+				const __w116 = __w41 !== 0n ? __w115 : __w40;
+				const __w117 = __w41 !== 0n ? __w40 : __w115;
+				const __w118 = __compactRuntime.transientHash([__w116, __w117]);
+				const __w119 = __w43 !== 0n ? __w118 : __w42;
+				const __w120 = __w43 !== 0n ? __w42 : __w118;
+				const __w121 = __compactRuntime.transientHash([__w119, __w120]);
+				const __w122 = __w45 !== 0n ? __w121 : __w44;
+				const __w123 = __w45 !== 0n ? __w44 : __w121;
+				const __w124 = __compactRuntime.transientHash([__w122, __w123]);
+				const __w125 = __w47 !== 0n ? __w124 : __w46;
+				const __w126 = __w47 !== 0n ? __w46 : __w124;
+				const __w127 = __compactRuntime.transientHash([__w125, __w126]);
+				const __w128 = __w49 !== 0n ? __w127 : __w48;
+				const __w129 = __w49 !== 0n ? __w48 : __w127;
+				const __w130 = __compactRuntime.transientHash([__w128, __w129]);
+				const __w131 = __w51 !== 0n ? __w130 : __w50;
+				const __w132 = __w51 !== 0n ? __w50 : __w130;
+				const __w133 = __compactRuntime.transientHash([__w131, __w132]);
+				const __w134 = __w53 !== 0n ? __w133 : __w52;
+				const __w135 = __w53 !== 0n ? __w52 : __w133;
+				const __w136 = __compactRuntime.transientHash([__w134, __w135]);
+				const __w137 = __w55 !== 0n ? __w136 : __w54;
+				const __w138 = __w55 !== 0n ? __w54 : __w136;
+				const __w139 = __compactRuntime.transientHash([__w137, __w138]);
+				const __w140 = __w57 !== 0n ? __w139 : __w56;
+				const __w141 = __w57 !== 0n ? __w56 : __w139;
+				const __w142 = __compactRuntime.transientHash([__w140, __w141]);
+				const __w143 = __w59 !== 0n ? __w142 : __w58;
+				const __w144 = __w59 !== 0n ? __w58 : __w142;
+				const __w145 = __compactRuntime.transientHash([__w143, __w144]);
+				const __w146 = __w61 !== 0n ? __w145 : __w60;
+				const __w147 = __w61 !== 0n ? __w60 : __w145;
+				const __w148 = __compactRuntime.transientHash([__w146, __w147]);
+				const __w149 = __w63 !== 0n ? __w148 : __w62;
+				const __w150 = __w63 !== 0n ? __w62 : __w148;
+				const __w151 = __compactRuntime.transientHash([__w149, __w150]);
+				const __w152 = __w65 !== 0n ? __w151 : __w64;
+				const __w153 = __w65 !== 0n ? __w64 : __w151;
+				const __w154 = __compactRuntime.transientHash([__w152, __w153]);
+				const __w155 = __w67 !== 0n ? __w154 : __w66;
+				const __w156 = __w67 !== 0n ? __w66 : __w154;
+				const __w157 = __compactRuntime.transientHash([__w155, __w156]);
+				const __w158 = __w69 !== 0n ? __w157 : __w68;
+				const __w159 = __w69 !== 0n ? __w68 : __w157;
+				const __w160 = __compactRuntime.transientHash([__w158, __w159]);
+				const __w161 = __w71 !== 0n ? __w160 : __w70;
+				const __w162 = __w71 !== 0n ? __w70 : __w160;
+				const __w163 = __compactRuntime.transientHash([__w161, __w162]);
+				const __w164 = __w73 !== 0n ? __w163 : __w72;
+				const __w165 = __w73 !== 0n ? __w72 : __w163;
+				const __w166 = __compactRuntime.transientHash([__w164, __w165]);
+				const __w167 = __w75 !== 0n ? __w166 : __w74;
+				const __w168 = __w75 !== 0n ? __w74 : __w166;
+				const __w169 = __compactRuntime.transientHash([__w167, __w168]);
+				const __w170 = __w77 !== 0n ? __w169 : __w76;
+				const __w171 = __w77 !== 0n ? __w76 : __w169;
+				const __w172 = __compactRuntime.transientHash([__w170, __w171]);
+				const __w173 = __w79 !== 0n ? __w172 : __w78;
+				const __w174 = __w79 !== 0n ? __w78 : __w172;
+				const __w175 = __compactRuntime.transientHash([__w173, __w174]);
+				const __w176 = __w81 !== 0n ? __w175 : __w80;
+				const __w177 = __w81 !== 0n ? __w80 : __w175;
+				const __w178 = __compactRuntime.transientHash([__w176, __w177]);
+				const __w179 = __w83 !== 0n ? __w178 : __w82;
+				const __w180 = __w83 !== 0n ? __w82 : __w178;
+				const __w181 = __compactRuntime.transientHash([__w179, __w180]);
+				const __w182 = __w85 !== 0n ? __w181 : __w84;
+				const __w183 = __w85 !== 0n ? __w84 : __w181;
+				const __w184 = __compactRuntime.transientHash([__w182, __w183]);
+				let __w185 = 0n;
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w184, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					"member",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_3_0_1 = new Uint8Array(__lreads_3[0].value[0]);
+				__w185 = __compactRuntime.leBytesToBigInt(__la_3_0_1.subarray(0, 1));
+				const __w186 = __w19 === __w20 ? 1n : 0n;
+				const __w187 = __w18 === __w21 ? 1n : 0n;
+				const __w188 = __w186 !== 0n ? __w187 : 0n;
+				const __w189 = __w185 !== 0n ? __w188 : 0n;
+				__compactRuntime.assert(__w189 === 1n, "spend: Illegal state: merkle path not recognized by public state");
+				let __w190 = 0n;
+				let __w191 = 0n;
+				let __w192 = 0n;
+				let __w193 = 0n;
+				const __wres_3 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				const __ut_79 = __wres_3;
+				const __ut_80 = __ut_79.nonce;
+				const __ut_81 = __ut_80.bytes;
+				const __w1030000 = __compactRuntime.leBytesToBigInt(__ut_81.subarray(31, 32));
+				const __w1030001 = __compactRuntime.leBytesToBigInt(__ut_81.subarray(0, 31));
+				const __ut_82 = __ut_79.opening;
+				const __ut_83 = __ut_82.bytes;
+				const __w1030002 = __compactRuntime.leBytesToBigInt(__ut_83.subarray(31, 32));
+				const __w1030003 = __compactRuntime.leBytesToBigInt(__ut_83.subarray(0, 31));
+				__w190 = __w1030000;
+				__w191 = __w1030001;
+				__w192 = __w1030002;
+				__w193 = __w1030003;
+				const __w194 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w191, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w190, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w193, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w192, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w195 = __compactRuntime.leBytesToBigInt(__w194.subarray(0, 31));
+				const __w196 = __compactRuntime.leBytesToBigInt(__w194.subarray(31));
+				const __w197 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(6);
+					__ab.set(__compactRuntime.bigIntToLeBytes(114814046069869n, 6), 0);
+					return __ab;
+				})(), (() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w195, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w196, 1), 31);
+					return __ab;
+				})()]);
+				const __w198 = __compactRuntime.leBytesToBigInt(__w197.subarray(0, 31));
+				const __w199 = __compactRuntime.leBytesToBigInt(__w197.subarray(31));
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w198, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w199, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					"root",
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				let __w200 = 0n;
+				let __h1;
+				const __wres_4 = __compactRuntime.callWitness(this.witnesses.context$encrypt, context, __h0, {
+					nonce: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w191, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w190, 1), 31);
+						return __out;
+					})() },
+					opening: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w193, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w192, 1), 31);
+						return __out;
+					})() }
+				});
+				const __h1040000 = __wres_4;
+				const __w1040000 = 0n;
+				__w200 = __w1040000;
+				__h1 = __h1040000;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w200, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "compress" }
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __wres_5 = __compactRuntime.callWitness(this.witnesses.private$remove_coin, context, {
+					nonce: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+						return __out;
+					})() },
+					opening: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __out;
+					})() }
+				});
+				const __ut_84 = __wres_5;
 				return {
 					result: [],
 					context
 				};
 			},
 			zerocash_mint: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				const coin: coin_info = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const pk: zk_public_key = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
-				__compactRuntime.callWitness(this.witnesses.private$add_coin, context, coin);
-				const cm: commitment = _commitment_from_coin_info(coin, pk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, cm);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				let __w0 = 0n;
+				let __w1 = 0n;
+				let __w2 = 0n;
+				let __w3 = 0n;
+				const __wres_1 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				const __ut_1 = __wres_1;
+				const __ut_2 = __ut_1.nonce;
+				const __ut_3 = __ut_2.bytes;
+				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
+				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				const __ut_4 = __ut_1.opening;
+				const __ut_5 = __ut_4.bytes;
+				const __w1010002 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(31, 32));
+				const __w1010003 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(0, 31));
+				__w0 = __w1010000;
+				__w1 = __w1010001;
+				__w2 = __w1010002;
+				__w3 = __w1010003;
+				let __w4 = 0n;
+				let __w5 = 0n;
+				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
+				const __ut_6 = __wres_2;
+				const __ut_7 = __ut_6.bytes;
+				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_7.subarray(31, 32));
+				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_7.subarray(0, 31));
+				__w4 = __w1020000;
+				__w5 = __w1020001;
+				const __wres_3 = __compactRuntime.callWitness(this.witnesses.private$add_coin, context, {
+					nonce: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __out;
+					})() },
+					opening: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+						return __out;
+					})() }
+				});
+				const __ut_8 = __wres_3;
+				const __w6 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w7 = __compactRuntime.leBytesToBigInt(__w6.subarray(0, 31));
+				const __w8 = __compactRuntime.leBytesToBigInt(__w6.subarray(31));
+				const __w9 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(6);
+					__ab.set(__compactRuntime.bigIntToLeBytes(114814046069869n, 6), 0);
+					return __ab;
+				})(), (() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w7, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 1), 31);
+					return __ab;
+				})()]);
+				const __w10 = __compactRuntime.leBytesToBigInt(__w9.subarray(0, 31));
+				const __w11 = __compactRuntime.leBytesToBigInt(__w9.subarray(31));
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					"root",
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
 				return {
 					result: [],
 					context
@@ -261,131 +1128,66 @@ export class Contract<
 			}
 		};
 		this.circuits = {
-			spend: (context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): __compactRuntime.CircuitResults<T, []> => {
-				const source_secret_key: zk_secret_key = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
-				const old_nullifier: nullifier = _derive_nullifier(input_coin, source_secret_key);
-				__compactRuntime.assert(!__compactRuntime.setMember(context, 0, old_nullifier), "spend: Coin already spent");
-				__compactRuntime.setInsert(context, 0, old_nullifier);
-				const source_public_key: zk_public_key = _derive_zk_public_key(source_secret_key);
-				const old_commitment: commitment = _commitment_from_coin_info(input_coin, source_public_key);
-				const commitment_path: __compactRuntime.MerkleTreePath<commitment> = __compactRuntime.callWitness(this.witnesses.context$path_of, context, old_commitment);
-				__compactRuntime.assert(__compactRuntime.historicMerkleTreeCheckRoot(context, 1, __compactRuntime.merkleTreePathRoot(commitment_path)) && __compactRuntime.equal(old_commitment, commitment_path.leaf), "spend: Illegal state: merkle path not recognized by public state");
-				const fresh_coin_info: coin_info = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const fresh_commitment: commitment = _commitment_from_coin_info(fresh_coin_info, dest_public_key.zk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, fresh_commitment);
-				const ciphertext: Uint8Array = __compactRuntime.callWitness(this.witnesses.context$encrypt, context, dest_public_key.encryption, fresh_coin_info);
-				__compactRuntime.writeCell(context, 2, ciphertext);
-				__compactRuntime.callWitness(this.witnesses.private$remove_coin, context, input_coin);
-				return {
-					result: [],
-					context
-				};
-			},
-			zerocash_mint: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				const coin: coin_info = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const pk: zk_public_key = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
-				__compactRuntime.callWitness(this.witnesses.private$add_coin, context, coin);
-				const cm: commitment = _commitment_from_coin_info(coin, pk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, cm);
-				return {
-					result: [],
-					context
-				};
-			}
+			spend: this.impureCircuits.spend,
+			zerocash_mint: this.impureCircuits.zerocash_mint
 		};
 	}
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "array",
+					content: [
+						{
+							tag: "boundedMerkleTree",
+							content: [32, {}]
+						},
+						{
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						},
+						{
+							tag: "map",
+							content: {}
+						}
+					]
+				},
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+						alignment: [{
+							tag: "atom",
+							value: { tag: "compress" }
+						}]
+					}
+				}
+			]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
-function _derive_nullifier(coin, sk) {
-	return { bytes: __compactRuntime.persistentHash([
-		new Uint8Array([
-			108,
-			97,
-			114,
-			101,
-			115,
-			58,
-			122,
-			101,
-			114,
-			111,
-			99,
-			97,
-			115,
-			104,
-			58,
-			99,
-			111,
-			109,
-			109,
-			105,
-			116,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0
-		]),
-		coin.nonce.bytes,
-		coin.opening.bytes,
-		sk.bytes
-	]) };
-}
-function _derive_zk_public_key(sk) {
-	return { bytes: __compactRuntime.persistentHash(sk.bytes) };
-}
-function _commitment_from_coin_info(coin, pk) {
-	return { bytes: __compactRuntime.persistentHash([
-		new Uint8Array([
-			108,
-			97,
-			114,
-			101,
-			115,
-			58,
-			122,
-			101,
-			114,
-			111,
-			99,
-			97,
-			115,
-			104,
-			58,
-			99,
-			111,
-			109,
-			109,
-			105,
-			116,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0
-		]),
-		coin.nonce.bytes,
-		coin.opening.bytes,
-		pk.bytes
-	]) };
-}
 export const pureCircuits = {};
 export const ledger = (state) => {
 	return {};
@@ -398,31 +1200,983 @@ export class Contract {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			spend: (context, dest_public_key, input_coin) => {
-				const source_secret_key = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
-				const old_nullifier = _derive_nullifier(input_coin, source_secret_key);
-				__compactRuntime.assert(!__compactRuntime.setMember(context, 0, old_nullifier), "spend: Coin already spent");
-				__compactRuntime.setInsert(context, 0, old_nullifier);
-				const source_public_key = _derive_zk_public_key(source_secret_key);
-				const old_commitment = _commitment_from_coin_info(input_coin, source_public_key);
-				const commitment_path = __compactRuntime.callWitness(this.witnesses.context$path_of, context, old_commitment);
-				__compactRuntime.assert(__compactRuntime.historicMerkleTreeCheckRoot(context, 1, __compactRuntime.merkleTreePathRoot(commitment_path)) && __compactRuntime.equal(old_commitment, commitment_path.leaf), "spend: Illegal state: merkle path not recognized by public state");
-				const fresh_coin_info = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const fresh_commitment = _commitment_from_coin_info(fresh_coin_info, dest_public_key.zk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, fresh_commitment);
-				const ciphertext = __compactRuntime.callWitness(this.witnesses.context$encrypt, context, dest_public_key.encryption, fresh_coin_info);
-				__compactRuntime.writeCell(context, 2, ciphertext);
-				__compactRuntime.callWitness(this.witnesses.private$remove_coin, context, input_coin);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = dest_public_key;
+				const __ut_2 = __ut_1.zk;
+				const __ut_3 = __ut_2.bytes;
+				const __w0 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
+				const __w1 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				const __h0 = __ut_1.encryption;
+				const __w2 = 0n;
+				const __ut_4 = input_coin;
+				const __ut_5 = __ut_4.nonce;
+				const __ut_6 = __ut_5.bytes;
+				const __w3 = __compactRuntime.leBytesToBigInt(__ut_6.subarray(31, 32));
+				const __w4 = __compactRuntime.leBytesToBigInt(__ut_6.subarray(0, 31));
+				const __ut_7 = __ut_4.opening;
+				const __ut_8 = __ut_7.bytes;
+				const __w5 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(31, 32));
+				const __w6 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(0, 31));
+				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w4 < 1n << 248n, "integer out of range");
+				__compactRuntime.assert(__w5 < 1n << 8n, "integer out of range");
+				__compactRuntime.assert(__w6 < 1n << 248n, "integer out of range");
+				let __w7 = 0n;
+				let __w8 = 0n;
+				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
+				const __ut_9 = __wres_1;
+				const __ut_10 = __ut_9.bytes;
+				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_10.subarray(31, 32));
+				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_10.subarray(0, 31));
+				__w7 = __w1010000;
+				__w8 = __w1010001;
+				const __w9 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w7, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w10 = __compactRuntime.leBytesToBigInt(__w9.subarray(0, 31));
+				const __w11 = __compactRuntime.leBytesToBigInt(__w9.subarray(31));
+				let __w12 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					"member",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w12 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w13 = __w12 !== 0n ? 0n : 1n;
+				__compactRuntime.assert(__w13 === 1n, "spend: Coin already spent");
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __w14 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w7, 1), 31);
+					return __ab;
+				})()]);
+				const __w15 = __compactRuntime.leBytesToBigInt(__w14.subarray(0, 31));
+				const __w16 = __compactRuntime.leBytesToBigInt(__w14.subarray(31));
+				const __w17 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w15, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w16, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w18 = __compactRuntime.leBytesToBigInt(__w17.subarray(0, 31));
+				const __w19 = __compactRuntime.leBytesToBigInt(__w17.subarray(31));
+				let __w20 = 0n;
+				let __w21 = 0n;
+				let __w22 = 0n;
+				let __w23 = 0n;
+				let __w24 = 0n;
+				let __w25 = 0n;
+				let __w26 = 0n;
+				let __w27 = 0n;
+				let __w28 = 0n;
+				let __w29 = 0n;
+				let __w30 = 0n;
+				let __w31 = 0n;
+				let __w32 = 0n;
+				let __w33 = 0n;
+				let __w34 = 0n;
+				let __w35 = 0n;
+				let __w36 = 0n;
+				let __w37 = 0n;
+				let __w38 = 0n;
+				let __w39 = 0n;
+				let __w40 = 0n;
+				let __w41 = 0n;
+				let __w42 = 0n;
+				let __w43 = 0n;
+				let __w44 = 0n;
+				let __w45 = 0n;
+				let __w46 = 0n;
+				let __w47 = 0n;
+				let __w48 = 0n;
+				let __w49 = 0n;
+				let __w50 = 0n;
+				let __w51 = 0n;
+				let __w52 = 0n;
+				let __w53 = 0n;
+				let __w54 = 0n;
+				let __w55 = 0n;
+				let __w56 = 0n;
+				let __w57 = 0n;
+				let __w58 = 0n;
+				let __w59 = 0n;
+				let __w60 = 0n;
+				let __w61 = 0n;
+				let __w62 = 0n;
+				let __w63 = 0n;
+				let __w64 = 0n;
+				let __w65 = 0n;
+				let __w66 = 0n;
+				let __w67 = 0n;
+				let __w68 = 0n;
+				let __w69 = 0n;
+				let __w70 = 0n;
+				let __w71 = 0n;
+				let __w72 = 0n;
+				let __w73 = 0n;
+				let __w74 = 0n;
+				let __w75 = 0n;
+				let __w76 = 0n;
+				let __w77 = 0n;
+				let __w78 = 0n;
+				let __w79 = 0n;
+				let __w80 = 0n;
+				let __w81 = 0n;
+				let __w82 = 0n;
+				let __w83 = 0n;
+				let __w84 = 0n;
+				let __w85 = 0n;
+				const __wres_2 = __compactRuntime.callWitness(this.witnesses.context$path_of, context, { bytes: (() => {
+					const __out = new Uint8Array(32);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w18, 31), 0);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w19, 1), 31);
+					return __out;
+				})() });
+				const __ut_11 = __wres_2;
+				const __ut_12 = __ut_11.leaf;
+				const __ut_13 = __ut_12.bytes;
+				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_13.subarray(31, 32));
+				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_13.subarray(0, 31));
+				const __ut_14 = __ut_11.path;
+				const __ut_15 = __ut_14[0];
+				const __ut_16 = __ut_15.sibling;
+				const __w1020002 = __ut_16.field;
+				const __w1020003 = __ut_15.goes_left ? 1n : 0n;
+				const __ut_17 = __ut_14[1];
+				const __ut_18 = __ut_17.sibling;
+				const __w1020004 = __ut_18.field;
+				const __w1020005 = __ut_17.goes_left ? 1n : 0n;
+				const __ut_19 = __ut_14[2];
+				const __ut_20 = __ut_19.sibling;
+				const __w1020006 = __ut_20.field;
+				const __w1020007 = __ut_19.goes_left ? 1n : 0n;
+				const __ut_21 = __ut_14[3];
+				const __ut_22 = __ut_21.sibling;
+				const __w1020008 = __ut_22.field;
+				const __w1020009 = __ut_21.goes_left ? 1n : 0n;
+				const __ut_23 = __ut_14[4];
+				const __ut_24 = __ut_23.sibling;
+				const __w1020010 = __ut_24.field;
+				const __w1020011 = __ut_23.goes_left ? 1n : 0n;
+				const __ut_25 = __ut_14[5];
+				const __ut_26 = __ut_25.sibling;
+				const __w1020012 = __ut_26.field;
+				const __w1020013 = __ut_25.goes_left ? 1n : 0n;
+				const __ut_27 = __ut_14[6];
+				const __ut_28 = __ut_27.sibling;
+				const __w1020014 = __ut_28.field;
+				const __w1020015 = __ut_27.goes_left ? 1n : 0n;
+				const __ut_29 = __ut_14[7];
+				const __ut_30 = __ut_29.sibling;
+				const __w1020016 = __ut_30.field;
+				const __w1020017 = __ut_29.goes_left ? 1n : 0n;
+				const __ut_31 = __ut_14[8];
+				const __ut_32 = __ut_31.sibling;
+				const __w1020018 = __ut_32.field;
+				const __w1020019 = __ut_31.goes_left ? 1n : 0n;
+				const __ut_33 = __ut_14[9];
+				const __ut_34 = __ut_33.sibling;
+				const __w1020020 = __ut_34.field;
+				const __w1020021 = __ut_33.goes_left ? 1n : 0n;
+				const __ut_35 = __ut_14[10];
+				const __ut_36 = __ut_35.sibling;
+				const __w1020022 = __ut_36.field;
+				const __w1020023 = __ut_35.goes_left ? 1n : 0n;
+				const __ut_37 = __ut_14[11];
+				const __ut_38 = __ut_37.sibling;
+				const __w1020024 = __ut_38.field;
+				const __w1020025 = __ut_37.goes_left ? 1n : 0n;
+				const __ut_39 = __ut_14[12];
+				const __ut_40 = __ut_39.sibling;
+				const __w1020026 = __ut_40.field;
+				const __w1020027 = __ut_39.goes_left ? 1n : 0n;
+				const __ut_41 = __ut_14[13];
+				const __ut_42 = __ut_41.sibling;
+				const __w1020028 = __ut_42.field;
+				const __w1020029 = __ut_41.goes_left ? 1n : 0n;
+				const __ut_43 = __ut_14[14];
+				const __ut_44 = __ut_43.sibling;
+				const __w1020030 = __ut_44.field;
+				const __w1020031 = __ut_43.goes_left ? 1n : 0n;
+				const __ut_45 = __ut_14[15];
+				const __ut_46 = __ut_45.sibling;
+				const __w1020032 = __ut_46.field;
+				const __w1020033 = __ut_45.goes_left ? 1n : 0n;
+				const __ut_47 = __ut_14[16];
+				const __ut_48 = __ut_47.sibling;
+				const __w1020034 = __ut_48.field;
+				const __w1020035 = __ut_47.goes_left ? 1n : 0n;
+				const __ut_49 = __ut_14[17];
+				const __ut_50 = __ut_49.sibling;
+				const __w1020036 = __ut_50.field;
+				const __w1020037 = __ut_49.goes_left ? 1n : 0n;
+				const __ut_51 = __ut_14[18];
+				const __ut_52 = __ut_51.sibling;
+				const __w1020038 = __ut_52.field;
+				const __w1020039 = __ut_51.goes_left ? 1n : 0n;
+				const __ut_53 = __ut_14[19];
+				const __ut_54 = __ut_53.sibling;
+				const __w1020040 = __ut_54.field;
+				const __w1020041 = __ut_53.goes_left ? 1n : 0n;
+				const __ut_55 = __ut_14[20];
+				const __ut_56 = __ut_55.sibling;
+				const __w1020042 = __ut_56.field;
+				const __w1020043 = __ut_55.goes_left ? 1n : 0n;
+				const __ut_57 = __ut_14[21];
+				const __ut_58 = __ut_57.sibling;
+				const __w1020044 = __ut_58.field;
+				const __w1020045 = __ut_57.goes_left ? 1n : 0n;
+				const __ut_59 = __ut_14[22];
+				const __ut_60 = __ut_59.sibling;
+				const __w1020046 = __ut_60.field;
+				const __w1020047 = __ut_59.goes_left ? 1n : 0n;
+				const __ut_61 = __ut_14[23];
+				const __ut_62 = __ut_61.sibling;
+				const __w1020048 = __ut_62.field;
+				const __w1020049 = __ut_61.goes_left ? 1n : 0n;
+				const __ut_63 = __ut_14[24];
+				const __ut_64 = __ut_63.sibling;
+				const __w1020050 = __ut_64.field;
+				const __w1020051 = __ut_63.goes_left ? 1n : 0n;
+				const __ut_65 = __ut_14[25];
+				const __ut_66 = __ut_65.sibling;
+				const __w1020052 = __ut_66.field;
+				const __w1020053 = __ut_65.goes_left ? 1n : 0n;
+				const __ut_67 = __ut_14[26];
+				const __ut_68 = __ut_67.sibling;
+				const __w1020054 = __ut_68.field;
+				const __w1020055 = __ut_67.goes_left ? 1n : 0n;
+				const __ut_69 = __ut_14[27];
+				const __ut_70 = __ut_69.sibling;
+				const __w1020056 = __ut_70.field;
+				const __w1020057 = __ut_69.goes_left ? 1n : 0n;
+				const __ut_71 = __ut_14[28];
+				const __ut_72 = __ut_71.sibling;
+				const __w1020058 = __ut_72.field;
+				const __w1020059 = __ut_71.goes_left ? 1n : 0n;
+				const __ut_73 = __ut_14[29];
+				const __ut_74 = __ut_73.sibling;
+				const __w1020060 = __ut_74.field;
+				const __w1020061 = __ut_73.goes_left ? 1n : 0n;
+				const __ut_75 = __ut_14[30];
+				const __ut_76 = __ut_75.sibling;
+				const __w1020062 = __ut_76.field;
+				const __w1020063 = __ut_75.goes_left ? 1n : 0n;
+				const __ut_77 = __ut_14[31];
+				const __ut_78 = __ut_77.sibling;
+				const __w1020064 = __ut_78.field;
+				const __w1020065 = __ut_77.goes_left ? 1n : 0n;
+				__w20 = __w1020000;
+				__w21 = __w1020001;
+				__w22 = __w1020002;
+				__w23 = __w1020003;
+				__w24 = __w1020004;
+				__w25 = __w1020005;
+				__w26 = __w1020006;
+				__w27 = __w1020007;
+				__w28 = __w1020008;
+				__w29 = __w1020009;
+				__w30 = __w1020010;
+				__w31 = __w1020011;
+				__w32 = __w1020012;
+				__w33 = __w1020013;
+				__w34 = __w1020014;
+				__w35 = __w1020015;
+				__w36 = __w1020016;
+				__w37 = __w1020017;
+				__w38 = __w1020018;
+				__w39 = __w1020019;
+				__w40 = __w1020020;
+				__w41 = __w1020021;
+				__w42 = __w1020022;
+				__w43 = __w1020023;
+				__w44 = __w1020024;
+				__w45 = __w1020025;
+				__w46 = __w1020026;
+				__w47 = __w1020027;
+				__w48 = __w1020028;
+				__w49 = __w1020029;
+				__w50 = __w1020030;
+				__w51 = __w1020031;
+				__w52 = __w1020032;
+				__w53 = __w1020033;
+				__w54 = __w1020034;
+				__w55 = __w1020035;
+				__w56 = __w1020036;
+				__w57 = __w1020037;
+				__w58 = __w1020038;
+				__w59 = __w1020039;
+				__w60 = __w1020040;
+				__w61 = __w1020041;
+				__w62 = __w1020042;
+				__w63 = __w1020043;
+				__w64 = __w1020044;
+				__w65 = __w1020045;
+				__w66 = __w1020046;
+				__w67 = __w1020047;
+				__w68 = __w1020048;
+				__w69 = __w1020049;
+				__w70 = __w1020050;
+				__w71 = __w1020051;
+				__w72 = __w1020052;
+				__w73 = __w1020053;
+				__w74 = __w1020054;
+				__w75 = __w1020055;
+				__w76 = __w1020056;
+				__w77 = __w1020057;
+				__w78 = __w1020058;
+				__w79 = __w1020059;
+				__w80 = __w1020060;
+				__w81 = __w1020061;
+				__w82 = __w1020062;
+				__w83 = __w1020063;
+				__w84 = __w1020064;
+				__w85 = __w1020065;
+				const __w86 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(6);
+					__ab.set(__compactRuntime.bigIntToLeBytes(114814046069869n, 6), 0);
+					return __ab;
+				})(), (() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w21, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w20, 1), 31);
+					return __ab;
+				})()]);
+				const __w87 = __compactRuntime.leBytesToBigInt(__w86.subarray(0, 31));
+				const __w88 = __compactRuntime.leBytesToBigInt(__w86.subarray(31));
+				const __w89 = __w23 !== 0n ? __w87 : __w22;
+				const __w90 = __w23 !== 0n ? __w22 : __w87;
+				const __w91 = __compactRuntime.transientHash([__w89, __w90]);
+				const __w92 = __w25 !== 0n ? __w91 : __w24;
+				const __w93 = __w25 !== 0n ? __w24 : __w91;
+				const __w94 = __compactRuntime.transientHash([__w92, __w93]);
+				const __w95 = __w27 !== 0n ? __w94 : __w26;
+				const __w96 = __w27 !== 0n ? __w26 : __w94;
+				const __w97 = __compactRuntime.transientHash([__w95, __w96]);
+				const __w98 = __w29 !== 0n ? __w97 : __w28;
+				const __w99 = __w29 !== 0n ? __w28 : __w97;
+				const __w100 = __compactRuntime.transientHash([__w98, __w99]);
+				const __w101 = __w31 !== 0n ? __w100 : __w30;
+				const __w102 = __w31 !== 0n ? __w30 : __w100;
+				const __w103 = __compactRuntime.transientHash([__w101, __w102]);
+				const __w104 = __w33 !== 0n ? __w103 : __w32;
+				const __w105 = __w33 !== 0n ? __w32 : __w103;
+				const __w106 = __compactRuntime.transientHash([__w104, __w105]);
+				const __w107 = __w35 !== 0n ? __w106 : __w34;
+				const __w108 = __w35 !== 0n ? __w34 : __w106;
+				const __w109 = __compactRuntime.transientHash([__w107, __w108]);
+				const __w110 = __w37 !== 0n ? __w109 : __w36;
+				const __w111 = __w37 !== 0n ? __w36 : __w109;
+				const __w112 = __compactRuntime.transientHash([__w110, __w111]);
+				const __w113 = __w39 !== 0n ? __w112 : __w38;
+				const __w114 = __w39 !== 0n ? __w38 : __w112;
+				const __w115 = __compactRuntime.transientHash([__w113, __w114]);
+				const __w116 = __w41 !== 0n ? __w115 : __w40;
+				const __w117 = __w41 !== 0n ? __w40 : __w115;
+				const __w118 = __compactRuntime.transientHash([__w116, __w117]);
+				const __w119 = __w43 !== 0n ? __w118 : __w42;
+				const __w120 = __w43 !== 0n ? __w42 : __w118;
+				const __w121 = __compactRuntime.transientHash([__w119, __w120]);
+				const __w122 = __w45 !== 0n ? __w121 : __w44;
+				const __w123 = __w45 !== 0n ? __w44 : __w121;
+				const __w124 = __compactRuntime.transientHash([__w122, __w123]);
+				const __w125 = __w47 !== 0n ? __w124 : __w46;
+				const __w126 = __w47 !== 0n ? __w46 : __w124;
+				const __w127 = __compactRuntime.transientHash([__w125, __w126]);
+				const __w128 = __w49 !== 0n ? __w127 : __w48;
+				const __w129 = __w49 !== 0n ? __w48 : __w127;
+				const __w130 = __compactRuntime.transientHash([__w128, __w129]);
+				const __w131 = __w51 !== 0n ? __w130 : __w50;
+				const __w132 = __w51 !== 0n ? __w50 : __w130;
+				const __w133 = __compactRuntime.transientHash([__w131, __w132]);
+				const __w134 = __w53 !== 0n ? __w133 : __w52;
+				const __w135 = __w53 !== 0n ? __w52 : __w133;
+				const __w136 = __compactRuntime.transientHash([__w134, __w135]);
+				const __w137 = __w55 !== 0n ? __w136 : __w54;
+				const __w138 = __w55 !== 0n ? __w54 : __w136;
+				const __w139 = __compactRuntime.transientHash([__w137, __w138]);
+				const __w140 = __w57 !== 0n ? __w139 : __w56;
+				const __w141 = __w57 !== 0n ? __w56 : __w139;
+				const __w142 = __compactRuntime.transientHash([__w140, __w141]);
+				const __w143 = __w59 !== 0n ? __w142 : __w58;
+				const __w144 = __w59 !== 0n ? __w58 : __w142;
+				const __w145 = __compactRuntime.transientHash([__w143, __w144]);
+				const __w146 = __w61 !== 0n ? __w145 : __w60;
+				const __w147 = __w61 !== 0n ? __w60 : __w145;
+				const __w148 = __compactRuntime.transientHash([__w146, __w147]);
+				const __w149 = __w63 !== 0n ? __w148 : __w62;
+				const __w150 = __w63 !== 0n ? __w62 : __w148;
+				const __w151 = __compactRuntime.transientHash([__w149, __w150]);
+				const __w152 = __w65 !== 0n ? __w151 : __w64;
+				const __w153 = __w65 !== 0n ? __w64 : __w151;
+				const __w154 = __compactRuntime.transientHash([__w152, __w153]);
+				const __w155 = __w67 !== 0n ? __w154 : __w66;
+				const __w156 = __w67 !== 0n ? __w66 : __w154;
+				const __w157 = __compactRuntime.transientHash([__w155, __w156]);
+				const __w158 = __w69 !== 0n ? __w157 : __w68;
+				const __w159 = __w69 !== 0n ? __w68 : __w157;
+				const __w160 = __compactRuntime.transientHash([__w158, __w159]);
+				const __w161 = __w71 !== 0n ? __w160 : __w70;
+				const __w162 = __w71 !== 0n ? __w70 : __w160;
+				const __w163 = __compactRuntime.transientHash([__w161, __w162]);
+				const __w164 = __w73 !== 0n ? __w163 : __w72;
+				const __w165 = __w73 !== 0n ? __w72 : __w163;
+				const __w166 = __compactRuntime.transientHash([__w164, __w165]);
+				const __w167 = __w75 !== 0n ? __w166 : __w74;
+				const __w168 = __w75 !== 0n ? __w74 : __w166;
+				const __w169 = __compactRuntime.transientHash([__w167, __w168]);
+				const __w170 = __w77 !== 0n ? __w169 : __w76;
+				const __w171 = __w77 !== 0n ? __w76 : __w169;
+				const __w172 = __compactRuntime.transientHash([__w170, __w171]);
+				const __w173 = __w79 !== 0n ? __w172 : __w78;
+				const __w174 = __w79 !== 0n ? __w78 : __w172;
+				const __w175 = __compactRuntime.transientHash([__w173, __w174]);
+				const __w176 = __w81 !== 0n ? __w175 : __w80;
+				const __w177 = __w81 !== 0n ? __w80 : __w175;
+				const __w178 = __compactRuntime.transientHash([__w176, __w177]);
+				const __w179 = __w83 !== 0n ? __w178 : __w82;
+				const __w180 = __w83 !== 0n ? __w82 : __w178;
+				const __w181 = __compactRuntime.transientHash([__w179, __w180]);
+				const __w182 = __w85 !== 0n ? __w181 : __w84;
+				const __w183 = __w85 !== 0n ? __w84 : __w181;
+				const __w184 = __compactRuntime.transientHash([__w182, __w183]);
+				let __w185 = 0n;
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w184, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					"member",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_3_0_1 = new Uint8Array(__lreads_3[0].value[0]);
+				__w185 = __compactRuntime.leBytesToBigInt(__la_3_0_1.subarray(0, 1));
+				const __w186 = __w19 === __w20 ? 1n : 0n;
+				const __w187 = __w18 === __w21 ? 1n : 0n;
+				const __w188 = __w186 !== 0n ? __w187 : 0n;
+				const __w189 = __w185 !== 0n ? __w188 : 0n;
+				__compactRuntime.assert(__w189 === 1n, "spend: Illegal state: merkle path not recognized by public state");
+				let __w190 = 0n;
+				let __w191 = 0n;
+				let __w192 = 0n;
+				let __w193 = 0n;
+				const __wres_3 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				const __ut_79 = __wres_3;
+				const __ut_80 = __ut_79.nonce;
+				const __ut_81 = __ut_80.bytes;
+				const __w1030000 = __compactRuntime.leBytesToBigInt(__ut_81.subarray(31, 32));
+				const __w1030001 = __compactRuntime.leBytesToBigInt(__ut_81.subarray(0, 31));
+				const __ut_82 = __ut_79.opening;
+				const __ut_83 = __ut_82.bytes;
+				const __w1030002 = __compactRuntime.leBytesToBigInt(__ut_83.subarray(31, 32));
+				const __w1030003 = __compactRuntime.leBytesToBigInt(__ut_83.subarray(0, 31));
+				__w190 = __w1030000;
+				__w191 = __w1030001;
+				__w192 = __w1030002;
+				__w193 = __w1030003;
+				const __w194 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w191, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w190, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w193, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w192, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w195 = __compactRuntime.leBytesToBigInt(__w194.subarray(0, 31));
+				const __w196 = __compactRuntime.leBytesToBigInt(__w194.subarray(31));
+				const __w197 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(6);
+					__ab.set(__compactRuntime.bigIntToLeBytes(114814046069869n, 6), 0);
+					return __ab;
+				})(), (() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w195, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w196, 1), 31);
+					return __ab;
+				})()]);
+				const __w198 = __compactRuntime.leBytesToBigInt(__w197.subarray(0, 31));
+				const __w199 = __compactRuntime.leBytesToBigInt(__w197.subarray(31));
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w198, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w199, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					"root",
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				let __w200 = 0n;
+				let __h1;
+				const __wres_4 = __compactRuntime.callWitness(this.witnesses.context$encrypt, context, __h0, {
+					nonce: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w191, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w190, 1), 31);
+						return __out;
+					})() },
+					opening: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w193, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w192, 1), 31);
+						return __out;
+					})() }
+				});
+				const __h1040000 = __wres_4;
+				const __w1040000 = 0n;
+				__w200 = __w1040000;
+				__h1 = __h1040000;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w200, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "compress" }
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __wres_5 = __compactRuntime.callWitness(this.witnesses.private$remove_coin, context, {
+					nonce: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w4, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w3, 1), 31);
+						return __out;
+					})() },
+					opening: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w6, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w5, 1), 31);
+						return __out;
+					})() }
+				});
+				const __ut_84 = __wres_5;
 				return {
 					result: [],
 					context
 				};
 			},
 			zerocash_mint: (context) => {
-				const coin = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const pk = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
-				__compactRuntime.callWitness(this.witnesses.private$add_coin, context, coin);
-				const cm = _commitment_from_coin_info(coin, pk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, cm);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				let __w0 = 0n;
+				let __w1 = 0n;
+				let __w2 = 0n;
+				let __w3 = 0n;
+				const __wres_1 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				const __ut_1 = __wres_1;
+				const __ut_2 = __ut_1.nonce;
+				const __ut_3 = __ut_2.bytes;
+				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
+				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				const __ut_4 = __ut_1.opening;
+				const __ut_5 = __ut_4.bytes;
+				const __w1010002 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(31, 32));
+				const __w1010003 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(0, 31));
+				__w0 = __w1010000;
+				__w1 = __w1010001;
+				__w2 = __w1010002;
+				__w3 = __w1010003;
+				let __w4 = 0n;
+				let __w5 = 0n;
+				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
+				const __ut_6 = __wres_2;
+				const __ut_7 = __ut_6.bytes;
+				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_7.subarray(31, 32));
+				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_7.subarray(0, 31));
+				__w4 = __w1020000;
+				__w5 = __w1020001;
+				const __wres_3 = __compactRuntime.callWitness(this.witnesses.private$add_coin, context, {
+					nonce: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __out;
+					})() },
+					opening: { bytes: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+						return __out;
+					})() }
+				});
+				const __ut_8 = __wres_3;
+				const __w6 = __compactRuntime.persistentHash([
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(BigInt("0x74696d6d6f633a687361636f72657a3a736572616c"), 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w1, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+						return __ab;
+					})(),
+					(() => {
+						const __ab = new Uint8Array(32);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
+						__ab.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
+						return __ab;
+					})()
+				]);
+				const __w7 = __compactRuntime.leBytesToBigInt(__w6.subarray(0, 31));
+				const __w8 = __compactRuntime.leBytesToBigInt(__w6.subarray(31));
+				const __w9 = __compactRuntime.persistentHash([(() => {
+					const __ab = new Uint8Array(6);
+					__ab.set(__compactRuntime.bigIntToLeBytes(114814046069869n, 6), 0);
+					return __ab;
+				})(), (() => {
+					const __ab = new Uint8Array(32);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w7, 31), 0);
+					__ab.set(__compactRuntime.bigIntToLeBytes(__w8, 1), 31);
+					return __ab;
+				})()]);
+				const __w10 = __compactRuntime.leBytesToBigInt(__w9.subarray(0, 31));
+				const __w11 = __compactRuntime.leBytesToBigInt(__w9.subarray(31));
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(32);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
+									__ab.set(__compactRuntime.bigIntToLeBytes(__w11, 1), 31);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 32
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 2 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					"root",
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
 				return {
 					result: [],
 					context
@@ -430,40 +2184,60 @@ export class Contract {
 			}
 		};
 		this.circuits = {
-			spend: (context, dest_public_key, input_coin) => {
-				const source_secret_key = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
-				const old_nullifier = _derive_nullifier(input_coin, source_secret_key);
-				__compactRuntime.assert(!__compactRuntime.setMember(context, 0, old_nullifier), "spend: Coin already spent");
-				__compactRuntime.setInsert(context, 0, old_nullifier);
-				const source_public_key = _derive_zk_public_key(source_secret_key);
-				const old_commitment = _commitment_from_coin_info(input_coin, source_public_key);
-				const commitment_path = __compactRuntime.callWitness(this.witnesses.context$path_of, context, old_commitment);
-				__compactRuntime.assert(__compactRuntime.historicMerkleTreeCheckRoot(context, 1, __compactRuntime.merkleTreePathRoot(commitment_path)) && __compactRuntime.equal(old_commitment, commitment_path.leaf), "spend: Illegal state: merkle path not recognized by public state");
-				const fresh_coin_info = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const fresh_commitment = _commitment_from_coin_info(fresh_coin_info, dest_public_key.zk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, fresh_commitment);
-				const ciphertext = __compactRuntime.callWitness(this.witnesses.context$encrypt, context, dest_public_key.encryption, fresh_coin_info);
-				__compactRuntime.writeCell(context, 2, ciphertext);
-				__compactRuntime.callWitness(this.witnesses.private$remove_coin, context, input_coin);
-				return {
-					result: [],
-					context
-				};
-			},
-			zerocash_mint: (context) => {
-				const coin = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
-				const pk = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
-				__compactRuntime.callWitness(this.witnesses.private$add_coin, context, coin);
-				const cm = _commitment_from_coin_info(coin, pk);
-				__compactRuntime.historicMerkleTreeInsert(context, 1, cm);
-				return {
-					result: [],
-					context
-				};
-			}
+			spend: this.impureCircuits.spend,
+			zerocash_mint: this.impureCircuits.zerocash_mint
 		};
 	}
 	initialState(context) {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "array",
+					content: [
+						{
+							tag: "boundedMerkleTree",
+							content: [32, {}]
+						},
+						{
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						},
+						{
+							tag: "map",
+							content: {}
+						}
+					]
+				},
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+						alignment: [{
+							tag: "atom",
+							value: { tag: "compress" }
+						}]
+					}
+				}
+			]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }

@@ -13,16 +13,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Proof-circuit JS/TS emission directly from optimized `compact_circuit::ProofCircuit` MIR
-//! when Tier C (`--ledger-opt`) has rewritten ledger/witness calls.
+//! Executable JS/TS body emission directly from structured `compact_circuit::ProofCircuit` MIR.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use compact_circuit::{
     AlignmentAtom, CircuitInstr, CircuitVal, CircuitVar, HostVar, ImpactStateValue, ImpactVmOp,
-    PathSegment, ProofCircuit, TypedVal, WitnessTarget,
+    PathSegment, ProofCircuit, TypedVal, WireType, WitnessTarget,
 };
-use compact_hir::{Circuit, Program as HirProgram, Type};
+use compact_hir::{Param, Program as HirProgram, Type};
+use compact_span::Span;
 use oxc_allocator::{ArenaVec, CloneIn, GetAllocator};
 use oxc_ast::ast::*;
 use oxc_span::SPAN;
@@ -30,6 +30,13 @@ use oxc_syntax::number::BigintBase;
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator};
 
 use crate::TsEmitter;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MirEmitMode {
+    Impure,
+    Pure,
+    Constructor,
+}
 
 fn wire_name(v: CircuitVar) -> String {
     format!("__w{}", v.id)
@@ -40,12 +47,13 @@ fn host_name(h: HostVar) -> String {
 }
 
 impl<'a, 'b> TsEmitter<'a, 'b> {
-    /// Emit statements for the body of `hir_circuit` from optimized `mir_circuit`,
-    /// returning `true` when MIR emission succeeded or `false` to fall back if needed.
+    /// Emit statements for the body of a circuit or constructor from `mir`.
     pub(crate) fn build_mir_circuit_body(
         &self,
-        hir_circuit: &Circuit,
+        hir_params: &[Param],
+        span: Span,
         mir: &ProofCircuit,
+        mode: MirEmitMode,
     ) -> ArenaVec<'a, Statement<'a>> {
         let mut stmts = ArenaVec::new_in(self);
         let hir = self.input.program;
@@ -63,9 +71,14 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         // 1. Unpack HIR parameters into MIR wire & host variables.
         let mut declared_vars: HashSet<u32> = HashSet::new();
         let mut declared_hosts: HashSet<u32> = HashSet::new();
+        let mut wire_types: HashMap<u32, WireType> = HashMap::new();
+        for &(iv, wt) in &mir.inputs {
+            wire_types.insert(iv.id, wt);
+        }
+        let mut tmp_seq = 0usize;
+
         for (p_idx, p) in mir.params.iter().enumerate() {
-            let p_name = hir_circuit
-                .params
+            let p_name = hir_params
                 .get(p_idx)
                 .map_or(p.name.as_str(), |hp| hp.name.as_str());
             let mut w_cursor = 0usize;
@@ -81,6 +94,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 &mut h_cursor,
                 &mut declared_vars,
                 &mut declared_hosts,
+                &mut tmp_seq,
                 &mut stmts,
             );
             // Any leftover unused param wires still get declared cleanly if referenced.
@@ -104,22 +118,46 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let mut ledger_seq = 0usize;
         let mut witness_seq = 0usize;
 
+        let val_wire_type = |v: &CircuitVal, wire_types: &HashMap<u32, WireType>| -> WireType {
+            match v {
+                CircuitVal::Var(cv) => wire_types.get(&cv.id).copied().unwrap_or(WireType::Native),
+                CircuitVal::Imm(_) | CircuitVal::ImmBytes(_) => WireType::Native,
+            }
+        };
+
         for instr in &mir.instructions {
             match instr {
                 CircuitInstr::Copy { val, output } => {
                     declared_vars.insert(output.id);
+                    wire_types.insert(output.id, val_wire_type(val, &wire_types));
                     stmts.push(self.const_stmt(&wire_name(*output), self.mir_val(val)));
                 }
                 CircuitInstr::Add { a, b, output } => {
                     declared_vars.insert(output.id);
-                    let sum =
-                        self.bin_expr(BinaryOperator::Addition, self.mir_val(a), self.mir_val(b));
-                    let mod_sum = self.bin_expr(
-                        BinaryOperator::Remainder,
-                        sum,
-                        self.expr_ident(SPAN, "__mod"),
-                    );
-                    stmts.push(self.const_stmt(&wire_name(*output), mod_sum));
+                    let is_ec = val_wire_type(a, &wire_types) == WireType::JubjubPoint
+                        || val_wire_type(b, &wire_types) == WireType::JubjubPoint;
+                    if is_ec {
+                        wire_types.insert(output.id, WireType::JubjubPoint);
+                        let mut args = ArenaVec::with_capacity_in(2, self);
+                        args.push(Argument::from(self.mir_val(a)));
+                        args.push(Argument::from(self.mir_val(b)));
+                        stmts.push(self.const_stmt(
+                            &wire_name(*output),
+                            self.expr_call(SPAN, self.rt_member("ecAdd"), args),
+                        ));
+                    } else {
+                        let sum = self.bin_expr(
+                            BinaryOperator::Addition,
+                            self.mir_val(a),
+                            self.mir_val(b),
+                        );
+                        let mod_sum = self.bin_expr(
+                            BinaryOperator::Remainder,
+                            sum,
+                            self.expr_ident(SPAN, "__mod"),
+                        );
+                        stmts.push(self.const_stmt(&wire_name(*output), mod_sum));
+                    }
                 }
                 CircuitInstr::Mul { a, b, output } => {
                     declared_vars.insert(output.id);
@@ -137,36 +175,44 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 }
                 CircuitInstr::Neg { a, output } => {
                     declared_vars.insert(output.id);
-                    let av = self.mir_val(a);
-                    let is_zero = self.bin_expr(
-                        BinaryOperator::StrictEquality,
-                        av.clone_in(self.allocator()),
-                        self.expr_bigint(0),
-                    );
-                    let sub = self.bin_expr(
-                        BinaryOperator::Subtraction,
-                        self.expr_ident(SPAN, "__mod"),
-                        av,
-                    );
-                    let expr = Expression::new_conditional_expression(
-                        SPAN,
-                        is_zero,
-                        self.expr_bigint(0),
-                        sub,
-                        self,
-                    );
-                    stmts.push(self.const_stmt(&wire_name(*output), expr));
+                    if val_wire_type(a, &wire_types) == WireType::JubjubPoint {
+                        wire_types.insert(output.id, WireType::JubjubPoint);
+                        let mut args = ArenaVec::with_capacity_in(1, self);
+                        args.push(Argument::from(self.mir_val(a)));
+                        stmts.push(self.const_stmt(
+                            &wire_name(*output),
+                            self.expr_call(SPAN, self.rt_member("ecNeg"), args),
+                        ));
+                    } else {
+                        let av = self.mir_val(a);
+                        let is_zero = self.bin_expr(
+                            BinaryOperator::StrictEquality,
+                            av.clone_in(self.allocator()),
+                            self.expr_bigint(0),
+                        );
+                        let sub = self.bin_expr(
+                            BinaryOperator::Subtraction,
+                            self.expr_ident(SPAN, "__mod"),
+                            av,
+                        );
+                        let expr = Expression::new_conditional_expression(
+                            SPAN,
+                            is_zero,
+                            self.expr_bigint(0),
+                            sub,
+                            self,
+                        );
+                        stmts.push(self.const_stmt(&wire_name(*output), expr));
+                    }
                 }
                 CircuitInstr::Inv { a, output } => {
                     declared_vars.insert(output.id);
-                    // Inverse only checked in ZKIR; preserve 0 / 1 behavior if constant, else pass through via runtime assert `a !== 0n`.
-                    let cond = self.bin_expr(
-                        BinaryOperator::StrictInequality,
-                        self.mir_val(a),
-                        self.expr_bigint(0),
-                    );
-                    stmts.push(self.emit_rt_assert(cond, "division by zero"));
-                    stmts.push(self.const_stmt(&wire_name(*output), self.expr_bigint(1)));
+                    let mut args = ArenaVec::with_capacity_in(1, self);
+                    args.push(Argument::from(self.mir_val(a)));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*output),
+                        self.expr_call(SPAN, self.rt_member("fieldInv"), args),
+                    ));
                 }
                 CircuitInstr::Not { a, output } => {
                     declared_vars.insert(output.id);
@@ -215,6 +261,8 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 }
                 CircuitInstr::CondSelect { bit, a, b, output } => {
                     declared_vars.insert(output.id);
+                    let wt = val_wire_type(a, &wire_types);
+                    wire_types.insert(output.id, wt);
                     let nz = self.bin_expr(
                         BinaryOperator::StrictInequality,
                         self.mir_val(bit),
@@ -310,6 +358,9 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     outs,
                     host_outs,
                 } => {
+                    for o in outs {
+                        wire_types.insert(o.var.id, o.val_t);
+                    }
                     witness_seq += 1;
                     self.emit_mir_witness(
                         hir,
@@ -322,10 +373,17 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         witness_seq,
                         &mut declared_vars,
                         &mut declared_hosts,
+                        &mut tmp_seq,
                         &mut stmts,
                     );
                 }
                 CircuitInstr::Ledger { guard, reads, ops } => {
+                    for r in reads {
+                        wire_types.insert(r.var.id, r.val_t);
+                        for &ev in &r.encoded_vars {
+                            wire_types.insert(ev.id, WireType::Native);
+                        }
+                    }
                     ledger_seq += 1;
                     self.emit_mir_ledger(
                         guard,
@@ -342,10 +400,34 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     output,
                 } => {
                     declared_vars.insert(output.id);
-                    let av_expr = self.emit_aligned_value_from_mir(alignment, inputs);
+                    let arr_expr = self.emit_atom_bytes_array(alignment, inputs);
                     let mut cargs = ArenaVec::with_capacity_in(1, self);
-                    cargs.push(Argument::from(av_expr));
+                    cargs.push(Argument::from(arr_expr));
                     let call = self.expr_call(SPAN, self.rt_member("persistentHash"), cargs);
+                    stmts.push(self.const_stmt(&wire_name(*output), call));
+                }
+                CircuitInstr::Keccak256 {
+                    alignment,
+                    inputs,
+                    output,
+                } => {
+                    declared_vars.insert(output.id);
+                    let arr_expr = self.emit_atom_bytes_array(alignment, inputs);
+                    let mut cargs = ArenaVec::with_capacity_in(1, self);
+                    cargs.push(Argument::from(arr_expr));
+                    let call = self.expr_call(SPAN, self.rt_member("keccak256"), cargs);
+                    stmts.push(self.const_stmt(&wire_name(*output), call));
+                }
+                CircuitInstr::Sha512 {
+                    alignment,
+                    inputs,
+                    output,
+                } => {
+                    declared_vars.insert(output.id);
+                    let arr_expr = self.emit_atom_bytes_array(alignment, inputs);
+                    let mut cargs = ArenaVec::with_capacity_in(1, self);
+                    cargs.push(Argument::from(arr_expr));
+                    let call = self.expr_call(SPAN, self.rt_member("sha512"), cargs);
                     stmts.push(self.const_stmt(&wire_name(*output), call));
                 }
                 CircuitInstr::TransientHash { inputs, output } => {
@@ -457,8 +539,13 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         self.expr_call(SPAN, self.rt_member("bigIntToLeBytes"), bargs),
                     ));
                 }
-                CircuitInstr::FromBytes { bytes, output, .. } => {
+                CircuitInstr::FromBytes {
+                    bytes,
+                    val_t,
+                    output,
+                } => {
                     declared_vars.insert(output.id);
+                    wire_types.insert(output.id, *val_t);
                     let mut largs = ArenaVec::with_capacity_in(1, self);
                     largs.push(Argument::from(self.expr_ident(SPAN, &wire_name(*bytes))));
                     stmts.push(self.const_stmt(
@@ -489,46 +576,146 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         ),
                     ));
                 }
+                CircuitInstr::JubjubScalarFromNative { native, output } => {
+                    declared_vars.insert(output.id);
+                    wire_types.insert(output.id, WireType::JubjubScalar);
+                    let mut args = ArenaVec::with_capacity_in(1, self);
+                    args.push(Argument::from(self.mir_val(native)));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*output),
+                        self.expr_call(SPAN, self.rt_member("convertNumericToJubjubScalar"), args),
+                    ));
+                }
+                CircuitInstr::EcMul { a, scalar, output } => {
+                    declared_vars.insert(output.id);
+                    wire_types.insert(output.id, WireType::JubjubPoint);
+                    let mut args = ArenaVec::with_capacity_in(2, self);
+                    args.push(Argument::from(self.mir_val(a)));
+                    args.push(Argument::from(self.mir_val(scalar)));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*output),
+                        self.expr_call(SPAN, self.rt_member("ecMul"), args),
+                    ));
+                }
+                CircuitInstr::EcMulGenerator { scalar, output } => {
+                    declared_vars.insert(output.id);
+                    wire_types.insert(output.id, WireType::JubjubPoint);
+                    let mut args = ArenaVec::with_capacity_in(1, self);
+                    args.push(Argument::from(self.mir_val(scalar)));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*output),
+                        self.expr_call(SPAN, self.rt_member("ecMulGenerator"), args),
+                    ));
+                }
+                CircuitInstr::HashToCurve { inputs, output } => {
+                    declared_vars.insert(output.id);
+                    wire_types.insert(output.id, WireType::JubjubPoint);
+                    let mut elems = ArenaVec::with_capacity_in(inputs.len(), self);
+                    for inp in inputs {
+                        elems.push(ArrayExpressionElement::from(self.mir_val(inp)));
+                    }
+                    let mut args = ArenaVec::with_capacity_in(1, self);
+                    args.push(Argument::from(Expression::new_array_expression(
+                        SPAN, elems, self,
+                    )));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*output),
+                        self.expr_call(SPAN, self.rt_member("hashToCurve"), args),
+                    ));
+                }
+                CircuitInstr::IntoCoordinates { point, x, y } => {
+                    declared_vars.insert(x.id);
+                    declared_vars.insert(y.id);
+                    let mut xargs = ArenaVec::with_capacity_in(1, self);
+                    xargs.push(Argument::from(self.mir_val(point)));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*x),
+                        self.expr_call(SPAN, self.rt_member("jubjubPointX"), xargs),
+                    ));
+                    let mut yargs = ArenaVec::with_capacity_in(1, self);
+                    yargs.push(Argument::from(self.mir_val(point)));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*y),
+                        self.expr_call(SPAN, self.rt_member("jubjubPointY"), yargs),
+                    ));
+                }
+                CircuitInstr::FromCoordinates { x, y, output } => {
+                    declared_vars.insert(output.id);
+                    wire_types.insert(output.id, WireType::JubjubPoint);
+                    let mut args = ArenaVec::with_capacity_in(2, self);
+                    args.push(Argument::from(self.mir_val(x)));
+                    args.push(Argument::from(self.mir_val(y)));
+                    stmts.push(self.const_stmt(
+                        &wire_name(*output),
+                        self.expr_call(SPAN, self.rt_member("constructJubjubPoint"), args),
+                    ));
+                }
                 CircuitInstr::Encode { input, outputs } => {
-                    for (idx, o) in outputs.iter().enumerate() {
-                        declared_vars.insert(o.id);
-                        let val_expr = if idx == 0 {
-                            self.mir_val(input)
-                        } else {
-                            self.expr_bigint(0)
-                        };
-                        stmts.push(self.const_stmt(&wire_name(*o), val_expr));
+                    if val_wire_type(input, &wire_types) == WireType::JubjubPoint
+                        && outputs.len() == 2
+                    {
+                        declared_vars.insert(outputs[0].id);
+                        declared_vars.insert(outputs[1].id);
+                        let mut xargs = ArenaVec::with_capacity_in(1, self);
+                        xargs.push(Argument::from(self.mir_val(input)));
+                        stmts.push(self.const_stmt(
+                            &wire_name(outputs[0]),
+                            self.expr_call(SPAN, self.rt_member("jubjubPointX"), xargs),
+                        ));
+                        let mut yargs = ArenaVec::with_capacity_in(1, self);
+                        yargs.push(Argument::from(self.mir_val(input)));
+                        stmts.push(self.const_stmt(
+                            &wire_name(outputs[1]),
+                            self.expr_call(SPAN, self.rt_member("jubjubPointY"), yargs),
+                        ));
+                    } else {
+                        for (idx, o) in outputs.iter().enumerate() {
+                            declared_vars.insert(o.id);
+                            let val_expr = if idx == 0 {
+                                self.mir_val(input)
+                            } else {
+                                self.expr_bigint(0)
+                            };
+                            stmts.push(self.const_stmt(&wire_name(*o), val_expr));
+                        }
                     }
                 }
                 CircuitInstr::Output { vals } => {
-                    let mut w_cursor = 0usize;
-                    let mut h_cursor = 0usize;
-                    let wire_exprs: Vec<Expression<'a>> =
-                        vals.iter().map(|v| self.mir_val(v)).collect();
-                    let ret_expr = self.emit_repack_type(
-                        hir,
-                        &mir.ret_type,
-                        &wire_exprs,
-                        &mir.ret_host_vars,
-                        &mut w_cursor,
-                        &mut h_cursor,
-                    );
-                    stmts.push(
-                        self.return_circuit_results(self.oxc_span(hir_circuit.span), ret_expr),
-                    );
-                    returned = true;
-                }
-                _ => {
-                    for v in compact_circuit::optimize::ssa::defined_vars(instr) {
-                        if declared_vars.insert(v.id) {
-                            stmts.push(self.const_stmt(&wire_name(v), self.expr_bigint(0)));
+                    if mode != MirEmitMode::Constructor {
+                        let mut w_cursor = 0usize;
+                        let mut h_cursor = 0usize;
+                        let wire_exprs: Vec<Expression<'a>> =
+                            vals.iter().map(|v| self.mir_val(v)).collect();
+                        let ret_expr = self.emit_repack_type(
+                            hir,
+                            &mir.ret_type,
+                            &wire_exprs,
+                            &mir.ret_host_vars,
+                            &mut w_cursor,
+                            &mut h_cursor,
+                        );
+                        match mode {
+                            MirEmitMode::Impure => {
+                                stmts.push(
+                                    self.return_circuit_results(self.oxc_span(span), ret_expr),
+                                );
+                            }
+                            MirEmitMode::Pure => {
+                                stmts.push(Statement::new_return_statement(
+                                    self.oxc_span(span),
+                                    Some(ret_expr),
+                                    self,
+                                ));
+                            }
+                            MirEmitMode::Constructor => {}
                         }
+                        returned = true;
                     }
                 }
             }
         }
 
-        if !returned {
+        if !returned && mode != MirEmitMode::Constructor {
             let mut w_cursor = 0usize;
             let mut h_cursor = 0usize;
             let ret_expr = self.emit_repack_type(
@@ -539,7 +726,19 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 &mut w_cursor,
                 &mut h_cursor,
             );
-            stmts.push(self.return_circuit_results(self.oxc_span(hir_circuit.span), ret_expr));
+            match mode {
+                MirEmitMode::Impure => {
+                    stmts.push(self.return_circuit_results(self.oxc_span(span), ret_expr));
+                }
+                MirEmitMode::Pure => {
+                    stmts.push(Statement::new_return_statement(
+                        self.oxc_span(span),
+                        Some(ret_expr),
+                        self,
+                    ));
+                }
+                MirEmitMode::Constructor => {}
+            }
         }
 
         stmts
@@ -701,8 +900,13 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         h_idx: &mut usize,
         declared_w: &mut HashSet<u32>,
         declared_h: &mut HashSet<u32>,
+        tmp_seq: &mut usize,
         stmts: &mut ArenaVec<'a, Statement<'a>>,
     ) {
+        let mut next_tmp = || -> String {
+            *tmp_seq += 1;
+            format!("__ut_{}", *tmp_seq)
+        };
         match hir.underlying_type(ty) {
             Type::Field | Type::Uint(_) | Type::CurveField(_) => {
                 if let Some(&wv) = wires.get(*w_idx) {
@@ -758,7 +962,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 let count = n.div_ceil(31) as usize;
                 let rem = (n % 31) as f64;
                 let full = (n / 31) as usize;
-                let tmp = format!("__ub_{}_{}", *w_idx, n);
+                let tmp = next_tmp();
                 stmts.push(self.const_stmt(&tmp, val));
                 let mut chunks_rev = Vec::with_capacity(count);
                 if n % 31 != 0 {
@@ -799,7 +1003,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             }
             Type::Contract(_) => {
                 let bytes_expr = self.expr_member(SPAN, val, "bytes");
-                let tmp = format!("__uc_{}", *w_idx);
+                let tmp = next_tmp();
                 stmts.push(self.const_stmt(&tmp, bytes_expr));
                 if let Some(&hi) = wires.get(*w_idx) {
                     *w_idx += 1;
@@ -849,7 +1053,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 }
             }
             Type::Vector(len, elem) => {
-                let tmp = format!("__uv_{}", *w_idx);
+                let tmp = next_tmp();
                 stmts.push(self.const_stmt(&tmp, val));
                 for idx in 0..(*len as usize) {
                     let elem_expr =
@@ -862,12 +1066,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         ));
                     self.emit_unpack_type(
                         hir, elem, elem_expr, wires, hosts, w_idx, h_idx, declared_w, declared_h,
-                        stmts,
+                        tmp_seq, stmts,
                     );
                 }
             }
             Type::Tuple(elems) => {
-                let tmp = format!("__ut_{}", *w_idx);
+                let tmp = next_tmp();
                 stmts.push(self.const_stmt(&tmp, val));
                 for (idx, elem) in elems.iter().enumerate() {
                     let elem_expr =
@@ -880,7 +1084,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         ));
                     self.emit_unpack_type(
                         hir, elem, elem_expr, wires, hosts, w_idx, h_idx, declared_w, declared_h,
-                        stmts,
+                        tmp_seq, stmts,
                     );
                 }
             }
@@ -891,12 +1095,13 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             | Type::MerkleTreePathEntry
             | Type::MerkleTreePath(_, _) => {
                 let fields = hir.struct_fields_of(ty).unwrap_or_default();
-                let tmp = format!("__us_{}", *w_idx);
+                let tmp = next_tmp();
                 stmts.push(self.const_stmt(&tmp, val));
                 for (fname, fty) in fields {
                     let fexpr = self.expr_member(SPAN, self.expr_ident(SPAN, &tmp), &fname);
                     self.emit_unpack_type(
-                        hir, &fty, fexpr, wires, hosts, w_idx, h_idx, declared_w, declared_h, stmts,
+                        hir, &fty, fexpr, wires, hosts, w_idx, h_idx, declared_w, declared_h,
+                        tmp_seq, stmts,
                     );
                 }
             }
@@ -1189,6 +1394,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         seq: usize,
         declared_w: &mut HashSet<u32>,
         declared_h: &mut HashSet<u32>,
+        tmp_seq: &mut usize,
         stmts: &mut ArenaVec<'a, Statement<'a>>,
     ) {
         for o in outs {
@@ -1279,6 +1485,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             &mut h_cursor,
             &mut inner_w_set,
             &mut inner_h_set,
+            tmp_seq,
             &mut unpack_stmts,
         );
         then_stmts.extend(unpack_stmts);
@@ -1466,11 +1673,23 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         }
                         n_cursor += 1;
                     }
-                    // Assign first component as native representative if referenced directly.
-                    if let Some(first) = native_exprs.first() {
-                        then_stmts.push(
-                            self.assign_ident(&wire_name(r.var), first.clone_in(self.allocator())),
-                        );
+                    if r.val_t == WireType::JubjubPoint && r.encoded_vars.len() == 2 {
+                        let mut pargs = ArenaVec::with_capacity_in(2, self);
+                        pargs.push(Argument::from(
+                            self.expr_ident(SPAN, &wire_name(r.encoded_vars[0])),
+                        ));
+                        pargs.push(Argument::from(
+                            self.expr_ident(SPAN, &wire_name(r.encoded_vars[1])),
+                        ));
+                        then_stmts.push(self.assign_ident(
+                            &wire_name(r.var),
+                            self.expr_call(SPAN, self.rt_member("constructJubjubPoint"), pargs),
+                        ));
+                    } else if let Some(first_ev) = r.encoded_vars.first() {
+                        then_stmts.push(self.assign_ident(
+                            &wire_name(r.var),
+                            self.expr_ident(SPAN, &wire_name(*first_ev)),
+                        ));
                     }
                 }
             }
@@ -1645,7 +1864,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         self.expr_call(SPAN, self.expr_ident(SPAN, "Number"), args)
     }
 
-    fn emit_state_value_json(&self, sv: &ImpactStateValue) -> Expression<'a> {
+    pub(crate) fn emit_state_value_json(&self, sv: &ImpactStateValue) -> Expression<'a> {
         match sv {
             ImpactStateValue::Null => {
                 let mut props = ArenaVec::with_capacity_in(1, self);
@@ -1766,8 +1985,14 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 Expression::new_object_expression(SPAN, props, self)
             }
             ImpactStateValue::MerkleTree { depth } => {
-                let _ = depth;
-                let mut props = ArenaVec::with_capacity_in(1, self);
+                let mut content = ArenaVec::with_capacity_in(2, self);
+                content.push(ArrayExpressionElement::from(
+                    self.expr_num(SPAN, *depth as f64),
+                ));
+                content.push(ArrayExpressionElement::from(
+                    Expression::new_object_expression(SPAN, ArenaVec::new_in(self), self),
+                ));
+                let mut props = ArenaVec::with_capacity_in(2, self);
                 props.push(ObjectPropertyKind::new_object_property(
                     SPAN,
                     PropertyKind::Init,
@@ -1776,7 +2001,21 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         self.ident("tag"),
                         self,
                     )),
-                    self.expr_str(SPAN, "null"),
+                    self.expr_str(SPAN, "boundedMerkleTree"),
+                    false,
+                    false,
+                    false,
+                    self,
+                ));
+                props.push(ObjectPropertyKind::new_object_property(
+                    SPAN,
+                    PropertyKind::Init,
+                    PropertyKey::StaticIdentifier(IdentifierName::boxed(
+                        SPAN,
+                        self.ident("content"),
+                        self,
+                    )),
+                    Expression::new_array_expression(SPAN, content, self),
                     false,
                     false,
                     false,
@@ -1787,51 +2026,22 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         }
     }
 
-    /// Encode `AlignedValue` with `Uint8Array` atoms for `__compactRuntime.persistentHash(...)`.
-    fn emit_aligned_value_from_mir(
+    /// Encode raw `Uint8Array` atoms for `__compactRuntime.persistentHash` / `keccak256` / `sha512`.
+    fn emit_atom_bytes_array(
         &self,
         alignment: &[AlignmentAtom],
         values: &[CircuitVal],
     ) -> Expression<'a> {
         let mut cursor = 0usize;
-        let mut val_elems = ArenaVec::with_capacity_in(alignment.len(), self);
-        let mut align_elems = ArenaVec::with_capacity_in(alignment.len(), self);
+        let mut elems = ArenaVec::with_capacity_in(alignment.len(), self);
         for atom in alignment {
-            align_elems.push(ArrayExpressionElement::from(
-                self.emit_alignment_segment(atom),
-            ));
             let atom_u8 = self.emit_atom_bytes(atom, values, &mut cursor);
-            val_elems.push(ArrayExpressionElement::from(atom_u8));
+            elems.push(ArrayExpressionElement::from(atom_u8));
         }
-        let mut props = ArenaVec::with_capacity_in(2, self);
-        props.push(ObjectPropertyKind::new_object_property(
-            SPAN,
-            PropertyKind::Init,
-            PropertyKey::StaticIdentifier(IdentifierName::boxed(SPAN, self.ident("value"), self)),
-            Expression::new_array_expression(SPAN, val_elems, self),
-            false,
-            false,
-            false,
-            self,
-        ));
-        props.push(ObjectPropertyKind::new_object_property(
-            SPAN,
-            PropertyKind::Init,
-            PropertyKey::StaticIdentifier(IdentifierName::boxed(
-                SPAN,
-                self.ident("alignment"),
-                self,
-            )),
-            Expression::new_array_expression(SPAN, align_elems, self),
-            false,
-            false,
-            false,
-            self,
-        ));
-        Expression::new_object_expression(SPAN, props, self)
+        Expression::new_array_expression(SPAN, elems, self)
     }
 
-    /// Encode `AlignedValue` with plain `number[]` JSON arrays for `queryGatherJson` JSON serialization.
+    /// Encode `AlignedValue` with normalized `number[]` JSON arrays for `queryGatherJson` JSON serialization.
     fn emit_aligned_value_json_from_mir(
         &self,
         alignment: &[AlignmentAtom],
@@ -1845,13 +2055,9 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 self.emit_alignment_segment(atom),
             ));
             let atom_u8 = self.emit_atom_bytes(atom, values, &mut cursor);
-            let mut from_args = ArenaVec::with_capacity_in(1, self);
-            from_args.push(Argument::from(atom_u8));
-            let num_arr = self.expr_call(
-                SPAN,
-                self.expr_member(SPAN, self.expr_ident(SPAN, "Array"), "from"),
-                from_args,
-            );
+            let mut norm_args = ArenaVec::with_capacity_in(1, self);
+            norm_args.push(Argument::from(atom_u8));
+            let num_arr = self.expr_call(SPAN, self.rt_member("alignedAtom"), norm_args);
             val_elems.push(ArrayExpressionElement::from(num_arr));
         }
         let mut props = ArenaVec::with_capacity_in(2, self);

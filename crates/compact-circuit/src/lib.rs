@@ -25,8 +25,8 @@ pub use optimize::{
 };
 
 use compact_hir::{
-    BinaryOp, Circuit, CurveFieldKind, CurveKind, Expr, ExprKind, LedgerAdt, LedgerOp, LocalId,
-    NativeWitnessKind, Program, Stmt, Type, UnaryOp,
+    BinaryOp, Circuit, Constructor, CurveFieldKind, CurveKind, Expr, ExprKind, LedgerAdt, LedgerOp,
+    LocalId, NativeWitnessKind, Param, Program, Stmt, Type, UnaryOp,
 };
 use sha2::{Digest, Sha256};
 
@@ -626,7 +626,7 @@ impl ImpactStateValue {
     }
 }
 
-fn adt_initial_state_value(program: &Program, adt: &LedgerAdt) -> ImpactStateValue {
+pub fn adt_initial_state_value(program: &Program, adt: &LedgerAdt) -> ImpactStateValue {
     match adt {
         LedgerAdt::Cell(ty) => ImpactStateValue::Cell {
             alignment: AlignmentAtom::alignment_of(program, ty),
@@ -1100,10 +1100,13 @@ impl ProofCircuit {
     }
 }
 
-/// Lowered circuit program containing all exported proof circuits.
+/// Lowered circuit program containing all exported proof circuits, non-proof impure circuits, pure circuits, and constructor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CircuitProgram {
     pub circuits: Vec<ProofCircuit>,
+    pub extra_impure_circuits: Vec<ProofCircuit>,
+    pub pure_circuits: Vec<ProofCircuit>,
+    pub constructor: Option<ProofCircuit>,
 }
 
 pub fn lower_to_circuits_unoptimized(program: &Program) -> CircuitProgram {
@@ -1111,7 +1114,28 @@ pub fn lower_to_circuits_unoptimized(program: &Program) -> CircuitProgram {
         .proof_circuits()
         .map(|circuit| CircuitLowerer::new(program).lower_root_circuit(circuit))
         .collect();
-    CircuitProgram { circuits }
+    let extra_impure_circuits = program
+        .circuits
+        .iter()
+        .filter(|c| c.exported && !c.pure && !c.proof)
+        .map(|circuit| CircuitLowerer::new(program).lower_root_circuit(circuit))
+        .collect();
+    let pure_circuits = program
+        .circuits
+        .iter()
+        .filter(|c| c.exported && c.pure)
+        .map(|circuit| CircuitLowerer::new(program).lower_root_circuit(circuit))
+        .collect();
+    let constructor = program
+        .constructor
+        .as_ref()
+        .map(|ctor| CircuitLowerer::new(program).lower_constructor(ctor));
+    CircuitProgram {
+        circuits,
+        extra_impure_circuits,
+        pure_circuits,
+        constructor,
+    }
 }
 
 pub fn lower_to_circuits(program: &Program) -> CircuitProgram {
@@ -1520,13 +1544,37 @@ impl<'a> CircuitLowerer<'a> {
         }
     }
 
-    fn lower_root_circuit(mut self, circuit: &Circuit) -> ProofCircuit {
+    fn lower_root_circuit(self, circuit: &Circuit) -> ProofCircuit {
+        self.lower_root_body(
+            circuit.name.clone(),
+            &circuit.params,
+            &circuit.body,
+            &circuit.ret_type,
+        )
+    }
+
+    fn lower_constructor(self, ctor: &Constructor) -> ProofCircuit {
+        self.lower_root_body(
+            "constructor".to_owned(),
+            &ctor.params,
+            &ctor.body,
+            &Type::Tuple(Vec::new()),
+        )
+    }
+
+    fn lower_root_body(
+        mut self,
+        name: String,
+        params: &[Param],
+        body: &[Stmt],
+        ret_type: &Type,
+    ) -> ProofCircuit {
         let mut inputs = Vec::new();
-        let mut params_meta = Vec::with_capacity(circuit.params.len());
-        let mut param_wires: Vec<Vec<CircuitVal>> = Vec::with_capacity(circuit.params.len());
-        let mut param_hosts: Vec<Vec<HostVar>> = Vec::with_capacity(circuit.params.len());
+        let mut params_meta = Vec::with_capacity(params.len());
+        let mut param_wires: Vec<Vec<CircuitVal>> = Vec::with_capacity(params.len());
+        let mut param_hosts: Vec<Vec<HostVar>> = Vec::with_capacity(params.len());
         let mut input_constraints: Vec<(CircuitVar, WireConstraint)> = Vec::new();
-        for p in &circuit.params {
+        for p in params {
             let wtypes = wire_types(self.program, &p.ty);
             let constraints = wire_constraints(self.program, &p.ty);
             let mut wires = Vec::with_capacity(constraints.len());
@@ -1554,18 +1602,18 @@ impl<'a> CircuitLowerer<'a> {
         }
 
         let (ret_vals, ret_host_vars) =
-            self.lower_circuit_body_full(circuit, &param_wires, &param_hosts, &CircuitVal::TRUE);
-        let output_types = wire_types(self.program, &circuit.ret_type);
+            self.lower_body_stmts(body, &param_wires, &param_hosts, &CircuitVal::TRUE);
+        let output_types = wire_types(self.program, ret_type);
         if !output_types.is_empty() {
             self.instructions
                 .push(CircuitInstr::Output { vals: ret_vals });
         }
 
         let proof_circuit = ProofCircuit {
-            name: circuit.name.clone(),
+            name,
             var_names: self.var_names,
             params: params_meta,
-            ret_type: circuit.ret_type.clone(),
+            ret_type: ret_type.clone(),
             ret_host_vars,
             inputs,
             output_types,
@@ -1581,9 +1629,9 @@ impl<'a> CircuitLowerer<'a> {
         proof_circuit
     }
 
-    fn lower_circuit_body_full(
+    fn lower_body_stmts(
         &mut self,
-        circuit: &Circuit,
+        body: &[Stmt],
         param_wires: &[Vec<CircuitVal>],
         param_hosts: &[Vec<HostVar>],
         guard: &CircuitVal,
@@ -1594,7 +1642,7 @@ impl<'a> CircuitLowerer<'a> {
             local_wires: HashMap::new(),
             local_hosts: HashMap::new(),
         };
-        self.lower_stmts(&circuit.body, &mut scope, guard)
+        self.lower_stmts(body, &mut scope, guard)
             .unwrap_or_default()
     }
 
@@ -2929,7 +2977,7 @@ impl<'a> CircuitLowerer<'a> {
                     lowered_hosts.push(hs);
                 }
                 let callee = self.program.circuit(*circuit);
-                self.lower_circuit_body_full(callee, &lowered_wires, &lowered_hosts, guard)
+                self.lower_body_stmts(&callee.body, &lowered_wires, &lowered_hosts, guard)
             }
             ExprKind::ContractCall {
                 contract,

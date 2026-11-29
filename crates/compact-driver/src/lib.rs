@@ -340,7 +340,7 @@ pub fn build_with_reporter(
                     source_name: &source_name,
                     source_text: file.text(),
                     verifier_key_hashes: &verifier_key_hashes,
-                    circuits: Some(&circuit_prog),
+                    circuits: &circuit_prog,
                 },
                 runtime_module,
             )

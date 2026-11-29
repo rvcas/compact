@@ -83,10 +83,23 @@ pub fn optimize_program(program: &mut CircuitProgram) {
     optimize_program_with_options(program, OptOptions::default());
 }
 
-/// Optimize every proof circuit in `program` using explicit [`OptOptions`].
+/// Optimize every proof circuit, pure circuit, and constructor in `program` using explicit [`OptOptions`].
 pub fn optimize_program_with_options(program: &mut CircuitProgram, opts: OptOptions) {
     for circuit in &mut program.circuits {
         optimize_circuit_with_options(circuit, opts);
+    }
+    let non_ledger_opts = OptOptions {
+        level: opts.level,
+        ledger_opt: false,
+    };
+    for circuit in &mut program.extra_impure_circuits {
+        optimize_circuit_with_options(circuit, non_ledger_opts);
+    }
+    for circuit in &mut program.pure_circuits {
+        optimize_circuit_with_options(circuit, non_ledger_opts);
+    }
+    if let Some(ctor) = &mut program.constructor {
+        optimize_circuit_with_options(ctor, non_ledger_opts);
     }
 }
 

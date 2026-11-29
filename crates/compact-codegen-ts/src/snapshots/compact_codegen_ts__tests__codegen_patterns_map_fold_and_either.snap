@@ -86,9 +86,6 @@ type Point = {
 	x: bigint;
 	y: bigint;
 };
-function _add_fields(a: bigint, b: bigint): bigint {
-	return a + b;
-}
 export type Witnesses<T> = {
 	secret_val(context: __compactRuntime.WitnessContext<Ledger, T>): [T, bigint];
 	secret_rand(context: __compactRuntime.WitnessContext<Ledger, T>): [T, Uint8Array];
@@ -110,8 +107,8 @@ export const pureCircuits: PureCircuits = {};
 export const ledger: (state: __compactRuntime.StateValue) => Ledger = (state: __compactRuntime.StateValue): Ledger => {
 	return {
 		ops: __compactRuntime.decodeCounter(state, 0),
-		latest_commit: __compactRuntime.decodeCell(state, 1),
-		latest_tcommit: __compactRuntime.decodeCell(state, 2)
+		latest_commit: __compactRuntime.decodeCell(state, 1, new __compactRuntime.CompactTypeBytes(32)),
+		latest_tcommit: __compactRuntime.decodeCell(state, 2, __compactRuntime.CompactTypeField)
 	};
 };
 export class Contract<
@@ -124,250 +121,264 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = { transform_and_commit: (context: __compactRuntime.CircuitContext<T>, pt: Point, xs: [bigint, bigint], ys: [bigint, bigint], raw: Uint8Array, flag: boolean): __compactRuntime.CircuitResults<T, [bigint, [bigint, bigint, bigint], Uint8Array, Either<bigint, boolean>]> => {
-			const __pat_0: Point = pt;
-			const px: bigint = __pat_0.x;
-			const y: bigint = __pat_0.y;
-			const __pat_3: [bigint, bigint] = xs;
-			const x0: bigint = __pat_3[0];
-			const x1: bigint = __pat_3[1];
-			const shifted: [bigint, bigint] = (() => {
-				const __map_v_6: [bigint, bigint] = xs;
-				return [(() => {
-					const v: bigint = __map_v_6[0];
-					return v + px;
-				})(), (() => {
-					const v: bigint = __map_v_6[1];
-					return v + px;
-				})()];
-			})();
-			const zipped: [bigint, bigint] = (() => {
-				const __map_v_10: [bigint, bigint] = shifted;
-				const __map_v_11: [bigint, bigint] = ys;
-				return [(() => {
-					const a: bigint = __map_v_10[0];
-					const b: bigint = __map_v_11[0];
-					const sum: bigint = a + b;
-					return sum + y;
-				})(), (() => {
-					const a: bigint = __map_v_10[1];
-					const b: bigint = __map_v_11[1];
-					const sum: bigint = a + b;
-					return sum + y;
-				})()];
-			})();
-			const total: bigint = (() => {
-				const __fold_acc_19: bigint = 0n;
-				const __fold_v_20: [bigint, bigint] = zipped;
-				const __fold_acc_21: bigint = _add_fields(__fold_acc_19, __fold_v_20[0]);
-				const __fold_acc_22: bigint = _add_fields(__fold_acc_21, __fold_v_20[1]);
-				return __fold_acc_22;
-			})();
-			const combined: [bigint, bigint, bigint] = (() => {
-				const __spread_24: [bigint, bigint] = shifted;
-				return [
-					__spread_24[0],
-					__spread_24[1],
-					x0 + x1
-				];
-			})();
-			const moved: Point = (() => {
-				const __spread_26: Point = pt;
-				return {
-					x: total,
-					y: __spread_26.y
-				};
-			})();
-			const bv: [bigint, bigint, bigint, bigint] = Array.from(raw, (b) => {
-				return BigInt(b);
-			});
-			const reversed: Uint8Array = new Uint8Array([
-				Number(bv[3]),
-				Number(bv[2]),
-				Number(bv[1]),
-				Number(bv[0])
+			const __mod = __compactRuntime.MAX_FIELD + 1n;
+			const __ut_1 = pt;
+			const __w0 = __ut_1.x;
+			const __w1 = __ut_1.y;
+			const __ut_2 = xs;
+			const __w2 = __ut_2[0];
+			const __w3 = __ut_2[1];
+			const __ut_3 = ys;
+			const __w4 = __ut_3[0];
+			const __w5 = __ut_3[1];
+			const __ut_4 = raw;
+			const __w6 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(0, 4));
+			const __w7 = flag ? 1n : 0n;
+			__compactRuntime.assert(__w6 < 1n << 32n, "integer out of range");
+			__compactRuntime.assert(__w7 === 0n || __w7 === 1n, "expected boolean value");
+			const __w8 = (__w2 + __w0) % __mod;
+			const __w9 = (__w3 + __w0) % __mod;
+			const __w10 = (__w8 + __w4) % __mod;
+			const __w11 = (__w10 + __w1) % __mod;
+			const __w12 = (__w9 + __w5) % __mod;
+			const __w13 = (__w12 + __w1) % __mod;
+			const __w14 = (__w11 + __w13) % __mod;
+			const __w15 = (__w2 + __w3) % __mod;
+			const __w16 = __w6 >> 8n;
+			const __w17 = __w6 & (1n << 8n) - 1n;
+			const __w18 = __w16 >> 8n;
+			const __w19 = __w16 & (1n << 8n) - 1n;
+			const __w20 = __w18 >> 8n;
+			const __w21 = __w18 & (1n << 8n) - 1n;
+			const __w22 = __w17 * 256n % __mod;
+			const __w23 = (__w22 + __w19) % __mod;
+			const __w24 = __w23 * 256n % __mod;
+			const __w25 = (__w24 + __w21) % __mod;
+			const __w26 = __w25 * 256n % __mod;
+			const __w27 = (__w26 + __w20) % __mod;
+			let __w28 = 0n;
+			const __wres_1 = __compactRuntime.callWitness(this.witnesses.secret_val, context);
+			const __w1010000 = __wres_1;
+			__w28 = __w1010000;
+			let __w29 = 0n;
+			let __w30 = 0n;
+			const __wres_2 = __compactRuntime.callWitness(this.witnesses.secret_rand, context);
+			const __ut_5 = __wres_2;
+			const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(31, 32));
+			const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(0, 31));
+			__w29 = __w1020000;
+			__w30 = __w1020001;
+			const __w31 = __compactRuntime.persistentHash([(() => {
+				const __ab = new Uint8Array(32);
+				__ab.set(__compactRuntime.bigIntToLeBytes(__w30, 31), 0);
+				__ab.set(__compactRuntime.bigIntToLeBytes(__w29, 1), 31);
+				return __ab;
+			})(), __compactRuntime.bigIntToLeBytes(__w28, 32)]);
+			const __w32 = __compactRuntime.leBytesToBigInt(__w31.subarray(0, 31));
+			const __w33 = __compactRuntime.leBytesToBigInt(__w31.subarray(31));
+			let __w34 = 0n;
+			const __wres_3 = __compactRuntime.callWitness(this.witnesses.secret_tr, context);
+			const __w1030000 = __wres_3;
+			__w34 = __w1030000;
+			const __w35 = __compactRuntime.transientHash([__w34, __w28]);
+			const __lreads_1 = __compactRuntime.queryLedger(context, [
+				{ push: {
+					storage: false,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom((() => {
+								const __ab = new Uint8Array(1);
+								__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+								return __ab;
+							})())],
+							alignment: [{
+								tag: "atom",
+								value: {
+									tag: "bytes",
+									length: 1
+								}
+							}]
+						}
+					}
+				} },
+				{ push: {
+					storage: true,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom((() => {
+								const __ab = new Uint8Array(32);
+								__ab.set(__compactRuntime.bigIntToLeBytes(__w32, 31), 0);
+								__ab.set(__compactRuntime.bigIntToLeBytes(__w33, 1), 31);
+								return __ab;
+							})())],
+							alignment: [{
+								tag: "atom",
+								value: {
+									tag: "bytes",
+									length: 32
+								}
+							}]
+						}
+					}
+				} },
+				{ ins: {
+					cached: false,
+					n: 1
+				} }
 			]);
-			const sv: bigint = __compactRuntime.callWitness(this.witnesses.secret_val, context);
-			const c: Uint8Array = __compactRuntime.persistentCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_rand, context));
-			const tc: bigint = __compactRuntime.transientCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_tr, context));
-			__compactRuntime.writeCell(context, 1, c);
-			__compactRuntime.writeCell(context, 2, tc);
-			const degraded: bigint = __compactRuntime.degradeToTransient(c);
-			const upgraded: Uint8Array = __compactRuntime.upgradeFromTransient(__compactRuntime.transientHash([degraded, tc]));
-			__compactRuntime.assert(__compactRuntime.degradeToTransient(upgraded) === degraded || true, "roundtrip");
-			__compactRuntime.queryLedger(context, [
+			const __lreads_2 = __compactRuntime.queryLedger(context, [
+				{ push: {
+					storage: false,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom((() => {
+								const __ab = new Uint8Array(1);
+								__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+								return __ab;
+							})())],
+							alignment: [{
+								tag: "atom",
+								value: {
+									tag: "bytes",
+									length: 1
+								}
+							}]
+						}
+					}
+				} },
+				{ push: {
+					storage: true,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w35, 32))],
+							alignment: [{
+								tag: "atom",
+								value: { tag: "field" }
+							}]
+						}
+					}
+				} },
+				{ ins: {
+					cached: false,
+					n: 1
+				} }
+			]);
+			const __lreads_3 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
 					pushPath: true,
-					path: 0
+					path: [0]
 				} },
-				{ addi: { immediate: 2 } },
+				{ addi: { immediate: Number(2n) } },
 				{ ins: {
 					cached: true,
 					n: 1
 				} }
 			]);
-			__compactRuntime.queryLedger(context, [
+			const __lreads_4 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
 					pushPath: true,
-					path: 0
+					path: [0]
 				} },
-				{ subi: { immediate: 1 } },
+				{ subi: { immediate: Number(1n) } },
 				{ ins: {
 					cached: true,
 					n: 1
 				} }
 			]);
-			const choice: Either<bigint, boolean> = flag ? {
-				is_left: true,
-				left: moved.x,
-				right: false
-			} : {
-				is_left: false,
-				left: 0n,
-				right: flag
-			};
+			const __w36 = __w7 !== 0n ? __w14 : 0n;
 			return {
 				result: [
-					moved.x,
-					combined,
-					reversed,
-					choice
+					__w14,
+					[
+						__w8,
+						__w9,
+						__w15
+					],
+					(() => {
+						const __out = new Uint8Array(4);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w27, 4), 0);
+						return __out;
+					})(),
+					{
+						is_left: __w7 !== 0n,
+						left: __w36,
+						right: 0n !== 0n
+					}
 				],
 				context
 			};
 		} };
-		this.circuits = { transform_and_commit: (context: __compactRuntime.CircuitContext<T>, pt: Point, xs: [bigint, bigint], ys: [bigint, bigint], raw: Uint8Array, flag: boolean): __compactRuntime.CircuitResults<T, [bigint, [bigint, bigint, bigint], Uint8Array, Either<bigint, boolean>]> => {
-			const __pat_0: Point = pt;
-			const px: bigint = __pat_0.x;
-			const y: bigint = __pat_0.y;
-			const __pat_3: [bigint, bigint] = xs;
-			const x0: bigint = __pat_3[0];
-			const x1: bigint = __pat_3[1];
-			const shifted: [bigint, bigint] = (() => {
-				const __map_v_6: [bigint, bigint] = xs;
-				return [(() => {
-					const v: bigint = __map_v_6[0];
-					return v + px;
-				})(), (() => {
-					const v: bigint = __map_v_6[1];
-					return v + px;
-				})()];
-			})();
-			const zipped: [bigint, bigint] = (() => {
-				const __map_v_10: [bigint, bigint] = shifted;
-				const __map_v_11: [bigint, bigint] = ys;
-				return [(() => {
-					const a: bigint = __map_v_10[0];
-					const b: bigint = __map_v_11[0];
-					const sum: bigint = a + b;
-					return sum + y;
-				})(), (() => {
-					const a: bigint = __map_v_10[1];
-					const b: bigint = __map_v_11[1];
-					const sum: bigint = a + b;
-					return sum + y;
-				})()];
-			})();
-			const total: bigint = (() => {
-				const __fold_acc_19: bigint = 0n;
-				const __fold_v_20: [bigint, bigint] = zipped;
-				const __fold_acc_21: bigint = _add_fields(__fold_acc_19, __fold_v_20[0]);
-				const __fold_acc_22: bigint = _add_fields(__fold_acc_21, __fold_v_20[1]);
-				return __fold_acc_22;
-			})();
-			const combined: [bigint, bigint, bigint] = (() => {
-				const __spread_24: [bigint, bigint] = shifted;
-				return [
-					__spread_24[0],
-					__spread_24[1],
-					x0 + x1
-				];
-			})();
-			const moved: Point = (() => {
-				const __spread_26: Point = pt;
-				return {
-					x: total,
-					y: __spread_26.y
-				};
-			})();
-			const bv: [bigint, bigint, bigint, bigint] = Array.from(raw, (b) => {
-				return BigInt(b);
-			});
-			const reversed: Uint8Array = new Uint8Array([
-				Number(bv[3]),
-				Number(bv[2]),
-				Number(bv[1]),
-				Number(bv[0])
-			]);
-			const sv: bigint = __compactRuntime.callWitness(this.witnesses.secret_val, context);
-			const c: Uint8Array = __compactRuntime.persistentCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_rand, context));
-			const tc: bigint = __compactRuntime.transientCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_tr, context));
-			__compactRuntime.writeCell(context, 1, c);
-			__compactRuntime.writeCell(context, 2, tc);
-			const degraded: bigint = __compactRuntime.degradeToTransient(c);
-			const upgraded: Uint8Array = __compactRuntime.upgradeFromTransient(__compactRuntime.transientHash([degraded, tc]));
-			__compactRuntime.assert(__compactRuntime.degradeToTransient(upgraded) === degraded || true, "roundtrip");
-			__compactRuntime.queryLedger(context, [
-				{ idx: {
-					cached: false,
-					pushPath: true,
-					path: 0
-				} },
-				{ addi: { immediate: 2 } },
-				{ ins: {
-					cached: true,
-					n: 1
-				} }
-			]);
-			__compactRuntime.queryLedger(context, [
-				{ idx: {
-					cached: false,
-					pushPath: true,
-					path: 0
-				} },
-				{ subi: { immediate: 1 } },
-				{ ins: {
-					cached: true,
-					n: 1
-				} }
-			]);
-			const choice: Either<bigint, boolean> = flag ? {
-				is_left: true,
-				left: moved.x,
-				right: false
-			} : {
-				is_left: false,
-				left: 0n,
-				right: flag
-			};
-			return {
-				result: [
-					moved.x,
-					combined,
-					reversed,
-					choice
-				],
-				context
-			};
-		} };
+		this.circuits = { transform_and_commit: this.impureCircuits.transform_and_commit };
 	}
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(8);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 8
+							}
+						}]
+					}
+				},
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(32);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 32
+							}
+						}]
+					}
+				},
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+						alignment: [{
+							tag: "atom",
+							value: { tag: "field" }
+						}]
+					}
+				}
+			]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
-function _add_fields(a, b) {
-	return a + b;
-}
 export const pureCircuits = {};
 export const ledger = (state) => {
 	return {
 		ops: __compactRuntime.decodeCounter(state, 0),
-		latest_commit: __compactRuntime.decodeCell(state, 1),
-		latest_tcommit: __compactRuntime.decodeCell(state, 2)
+		latest_commit: __compactRuntime.decodeCell(state, 1, new __compactRuntime.CompactTypeBytes(32)),
+		latest_tcommit: __compactRuntime.decodeCell(state, 2, __compactRuntime.CompactTypeField)
 	};
 };
 export class Contract {
@@ -377,235 +388,252 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = { transform_and_commit: (context, pt, xs, ys, raw, flag) => {
-			const __pat_0 = pt;
-			const px = __pat_0.x;
-			const y = __pat_0.y;
-			const __pat_3 = xs;
-			const x0 = __pat_3[0];
-			const x1 = __pat_3[1];
-			const shifted = (() => {
-				const __map_v_6 = xs;
-				return [(() => {
-					const v = __map_v_6[0];
-					return v + px;
-				})(), (() => {
-					const v = __map_v_6[1];
-					return v + px;
-				})()];
-			})();
-			const zipped = (() => {
-				const __map_v_10 = shifted;
-				const __map_v_11 = ys;
-				return [(() => {
-					const a = __map_v_10[0];
-					const b = __map_v_11[0];
-					const sum = a + b;
-					return sum + y;
-				})(), (() => {
-					const a = __map_v_10[1];
-					const b = __map_v_11[1];
-					const sum = a + b;
-					return sum + y;
-				})()];
-			})();
-			const total = (() => {
-				const __fold_acc_19 = 0n;
-				const __fold_v_20 = zipped;
-				const __fold_acc_21 = _add_fields(__fold_acc_19, __fold_v_20[0]);
-				const __fold_acc_22 = _add_fields(__fold_acc_21, __fold_v_20[1]);
-				return __fold_acc_22;
-			})();
-			const combined = (() => {
-				const __spread_24 = shifted;
-				return [
-					__spread_24[0],
-					__spread_24[1],
-					x0 + x1
-				];
-			})();
-			const moved = (() => {
-				const __spread_26 = pt;
-				return {
-					x: total,
-					y: __spread_26.y
-				};
-			})();
-			const bv = Array.from(raw, (b) => {
-				return BigInt(b);
-			});
-			const reversed = new Uint8Array([
-				Number(bv[3]),
-				Number(bv[2]),
-				Number(bv[1]),
-				Number(bv[0])
+			const __mod = __compactRuntime.MAX_FIELD + 1n;
+			const __ut_1 = pt;
+			const __w0 = __ut_1.x;
+			const __w1 = __ut_1.y;
+			const __ut_2 = xs;
+			const __w2 = __ut_2[0];
+			const __w3 = __ut_2[1];
+			const __ut_3 = ys;
+			const __w4 = __ut_3[0];
+			const __w5 = __ut_3[1];
+			const __ut_4 = raw;
+			const __w6 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(0, 4));
+			const __w7 = flag ? 1n : 0n;
+			__compactRuntime.assert(__w6 < 1n << 32n, "integer out of range");
+			__compactRuntime.assert(__w7 === 0n || __w7 === 1n, "expected boolean value");
+			const __w8 = (__w2 + __w0) % __mod;
+			const __w9 = (__w3 + __w0) % __mod;
+			const __w10 = (__w8 + __w4) % __mod;
+			const __w11 = (__w10 + __w1) % __mod;
+			const __w12 = (__w9 + __w5) % __mod;
+			const __w13 = (__w12 + __w1) % __mod;
+			const __w14 = (__w11 + __w13) % __mod;
+			const __w15 = (__w2 + __w3) % __mod;
+			const __w16 = __w6 >> 8n;
+			const __w17 = __w6 & (1n << 8n) - 1n;
+			const __w18 = __w16 >> 8n;
+			const __w19 = __w16 & (1n << 8n) - 1n;
+			const __w20 = __w18 >> 8n;
+			const __w21 = __w18 & (1n << 8n) - 1n;
+			const __w22 = __w17 * 256n % __mod;
+			const __w23 = (__w22 + __w19) % __mod;
+			const __w24 = __w23 * 256n % __mod;
+			const __w25 = (__w24 + __w21) % __mod;
+			const __w26 = __w25 * 256n % __mod;
+			const __w27 = (__w26 + __w20) % __mod;
+			let __w28 = 0n;
+			const __wres_1 = __compactRuntime.callWitness(this.witnesses.secret_val, context);
+			const __w1010000 = __wres_1;
+			__w28 = __w1010000;
+			let __w29 = 0n;
+			let __w30 = 0n;
+			const __wres_2 = __compactRuntime.callWitness(this.witnesses.secret_rand, context);
+			const __ut_5 = __wres_2;
+			const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(31, 32));
+			const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_5.subarray(0, 31));
+			__w29 = __w1020000;
+			__w30 = __w1020001;
+			const __w31 = __compactRuntime.persistentHash([(() => {
+				const __ab = new Uint8Array(32);
+				__ab.set(__compactRuntime.bigIntToLeBytes(__w30, 31), 0);
+				__ab.set(__compactRuntime.bigIntToLeBytes(__w29, 1), 31);
+				return __ab;
+			})(), __compactRuntime.bigIntToLeBytes(__w28, 32)]);
+			const __w32 = __compactRuntime.leBytesToBigInt(__w31.subarray(0, 31));
+			const __w33 = __compactRuntime.leBytesToBigInt(__w31.subarray(31));
+			let __w34 = 0n;
+			const __wres_3 = __compactRuntime.callWitness(this.witnesses.secret_tr, context);
+			const __w1030000 = __wres_3;
+			__w34 = __w1030000;
+			const __w35 = __compactRuntime.transientHash([__w34, __w28]);
+			const __lreads_1 = __compactRuntime.queryLedger(context, [
+				{ push: {
+					storage: false,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom((() => {
+								const __ab = new Uint8Array(1);
+								__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+								return __ab;
+							})())],
+							alignment: [{
+								tag: "atom",
+								value: {
+									tag: "bytes",
+									length: 1
+								}
+							}]
+						}
+					}
+				} },
+				{ push: {
+					storage: true,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom((() => {
+								const __ab = new Uint8Array(32);
+								__ab.set(__compactRuntime.bigIntToLeBytes(__w32, 31), 0);
+								__ab.set(__compactRuntime.bigIntToLeBytes(__w33, 1), 31);
+								return __ab;
+							})())],
+							alignment: [{
+								tag: "atom",
+								value: {
+									tag: "bytes",
+									length: 32
+								}
+							}]
+						}
+					}
+				} },
+				{ ins: {
+					cached: false,
+					n: 1
+				} }
 			]);
-			const sv = __compactRuntime.callWitness(this.witnesses.secret_val, context);
-			const c = __compactRuntime.persistentCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_rand, context));
-			const tc = __compactRuntime.transientCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_tr, context));
-			__compactRuntime.writeCell(context, 1, c);
-			__compactRuntime.writeCell(context, 2, tc);
-			const degraded = __compactRuntime.degradeToTransient(c);
-			const upgraded = __compactRuntime.upgradeFromTransient(__compactRuntime.transientHash([degraded, tc]));
-			__compactRuntime.assert(__compactRuntime.degradeToTransient(upgraded) === degraded || true, "roundtrip");
-			__compactRuntime.queryLedger(context, [
+			const __lreads_2 = __compactRuntime.queryLedger(context, [
+				{ push: {
+					storage: false,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom((() => {
+								const __ab = new Uint8Array(1);
+								__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+								return __ab;
+							})())],
+							alignment: [{
+								tag: "atom",
+								value: {
+									tag: "bytes",
+									length: 1
+								}
+							}]
+						}
+					}
+				} },
+				{ push: {
+					storage: true,
+					value: {
+						tag: "cell",
+						content: {
+							value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w35, 32))],
+							alignment: [{
+								tag: "atom",
+								value: { tag: "field" }
+							}]
+						}
+					}
+				} },
+				{ ins: {
+					cached: false,
+					n: 1
+				} }
+			]);
+			const __lreads_3 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
 					pushPath: true,
-					path: 0
+					path: [0]
 				} },
-				{ addi: { immediate: 2 } },
+				{ addi: { immediate: Number(2n) } },
 				{ ins: {
 					cached: true,
 					n: 1
 				} }
 			]);
-			__compactRuntime.queryLedger(context, [
+			const __lreads_4 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
 					pushPath: true,
-					path: 0
+					path: [0]
 				} },
-				{ subi: { immediate: 1 } },
+				{ subi: { immediate: Number(1n) } },
 				{ ins: {
 					cached: true,
 					n: 1
 				} }
 			]);
-			const choice = flag ? {
-				is_left: true,
-				left: moved.x,
-				right: false
-			} : {
-				is_left: false,
-				left: 0n,
-				right: flag
-			};
+			const __w36 = __w7 !== 0n ? __w14 : 0n;
 			return {
 				result: [
-					moved.x,
-					combined,
-					reversed,
-					choice
+					__w14,
+					[
+						__w8,
+						__w9,
+						__w15
+					],
+					(() => {
+						const __out = new Uint8Array(4);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w27, 4), 0);
+						return __out;
+					})(),
+					{
+						is_left: __w7 !== 0n,
+						left: __w36,
+						right: 0n !== 0n
+					}
 				],
 				context
 			};
 		} };
-		this.circuits = { transform_and_commit: (context, pt, xs, ys, raw, flag) => {
-			const __pat_0 = pt;
-			const px = __pat_0.x;
-			const y = __pat_0.y;
-			const __pat_3 = xs;
-			const x0 = __pat_3[0];
-			const x1 = __pat_3[1];
-			const shifted = (() => {
-				const __map_v_6 = xs;
-				return [(() => {
-					const v = __map_v_6[0];
-					return v + px;
-				})(), (() => {
-					const v = __map_v_6[1];
-					return v + px;
-				})()];
-			})();
-			const zipped = (() => {
-				const __map_v_10 = shifted;
-				const __map_v_11 = ys;
-				return [(() => {
-					const a = __map_v_10[0];
-					const b = __map_v_11[0];
-					const sum = a + b;
-					return sum + y;
-				})(), (() => {
-					const a = __map_v_10[1];
-					const b = __map_v_11[1];
-					const sum = a + b;
-					return sum + y;
-				})()];
-			})();
-			const total = (() => {
-				const __fold_acc_19 = 0n;
-				const __fold_v_20 = zipped;
-				const __fold_acc_21 = _add_fields(__fold_acc_19, __fold_v_20[0]);
-				const __fold_acc_22 = _add_fields(__fold_acc_21, __fold_v_20[1]);
-				return __fold_acc_22;
-			})();
-			const combined = (() => {
-				const __spread_24 = shifted;
-				return [
-					__spread_24[0],
-					__spread_24[1],
-					x0 + x1
-				];
-			})();
-			const moved = (() => {
-				const __spread_26 = pt;
-				return {
-					x: total,
-					y: __spread_26.y
-				};
-			})();
-			const bv = Array.from(raw, (b) => {
-				return BigInt(b);
-			});
-			const reversed = new Uint8Array([
-				Number(bv[3]),
-				Number(bv[2]),
-				Number(bv[1]),
-				Number(bv[0])
-			]);
-			const sv = __compactRuntime.callWitness(this.witnesses.secret_val, context);
-			const c = __compactRuntime.persistentCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_rand, context));
-			const tc = __compactRuntime.transientCommit(sv, __compactRuntime.callWitness(this.witnesses.secret_tr, context));
-			__compactRuntime.writeCell(context, 1, c);
-			__compactRuntime.writeCell(context, 2, tc);
-			const degraded = __compactRuntime.degradeToTransient(c);
-			const upgraded = __compactRuntime.upgradeFromTransient(__compactRuntime.transientHash([degraded, tc]));
-			__compactRuntime.assert(__compactRuntime.degradeToTransient(upgraded) === degraded || true, "roundtrip");
-			__compactRuntime.queryLedger(context, [
-				{ idx: {
-					cached: false,
-					pushPath: true,
-					path: 0
-				} },
-				{ addi: { immediate: 2 } },
-				{ ins: {
-					cached: true,
-					n: 1
-				} }
-			]);
-			__compactRuntime.queryLedger(context, [
-				{ idx: {
-					cached: false,
-					pushPath: true,
-					path: 0
-				} },
-				{ subi: { immediate: 1 } },
-				{ ins: {
-					cached: true,
-					n: 1
-				} }
-			]);
-			const choice = flag ? {
-				is_left: true,
-				left: moved.x,
-				right: false
-			} : {
-				is_left: false,
-				left: 0n,
-				right: flag
-			};
-			return {
-				result: [
-					moved.x,
-					combined,
-					reversed,
-					choice
-				],
-				context
-			};
-		} };
+		this.circuits = { transform_and_commit: this.impureCircuits.transform_and_commit };
 	}
 	initialState(context) {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(8);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 8
+							}
+						}]
+					}
+				},
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom((() => {
+							const __ab = new Uint8Array(32);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 31), 0);
+							__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+							return __ab;
+						})())],
+						alignment: [{
+							tag: "atom",
+							value: {
+								tag: "bytes",
+								length: 32
+							}
+						}]
+					}
+				},
+				{
+					tag: "cell",
+					content: {
+						value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+						alignment: [{
+							tag: "atom",
+							value: { tag: "field" }
+						}]
+					}
+				}
+			]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }

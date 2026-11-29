@@ -30,6 +30,7 @@ import {
   ecNeg as baseEcNeg,
   emptyContractState as baseEmptyContractState,
   hashToCurve as baseHashToCurve,
+  initContractState as baseInitContractState,
   merkleTreePathRoot as baseMerkleTreePathRoot,
   persistentCommit as basePersistentCommit,
   persistentHash as basePersistentHash,
@@ -50,12 +51,19 @@ export {
   CompactError,
   CompactTypeBoolean,
   CompactTypeBytes,
+  CompactTypeContract,
+  CompactTypeEnum,
   CompactTypeField,
+  CompactTypeJubjubPoint,
   CompactTypeOpaqueString,
   CompactTypeOpaqueUint8Array,
+  CompactTypeSplitField,
+  CompactTypeStruct,
+  CompactTypeTuple,
   CompactTypeUnsignedInteger,
   CompactTypeVector,
   MAX_FIELD,
+  alignedAtom,
   assert,
   bigIntToLeBytes,
   buildProofPreimage,
@@ -69,6 +77,7 @@ export {
   counterLessThan,
   decodeCell,
   decodeCounter,
+  decodeHistoricMerkleTree,
   decodeList,
   decodeMap,
   decodeMerkleTree,
@@ -76,6 +85,7 @@ export {
   defaultAdt,
   emitEvent,
   equal,
+  fieldInv,
   historicMerkleTreeCheckRoot,
   historicMerkleTreeInsert,
   jubjubPointX,
@@ -121,6 +131,7 @@ export {
   type MerkleTreePath,
   type MerkleTreePathEntry,
   type PartialProofData,
+  type StatePath,
   type Value,
   type WitnessContext,
 } from "./compact.js";
@@ -162,6 +173,16 @@ export function createCircuitContext<PS>(options: {
     ...options,
     engine: options.engine ?? options.state.engine ?? wasmEngine,
   });
+}
+
+export function initContractState<PS>(
+  context: ConstructorContext<PS>,
+  initialStateJson: unknown,
+): void {
+  const engine = context.engine ?? context.initialState?.engine ?? wasmEngine;
+  const tmp = { ...context, engine };
+  baseInitContractState(tmp, initialStateJson);
+  context.currentState = tmp.currentState;
 }
 
 export function emptyContractState<PS>(
