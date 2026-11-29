@@ -70,7 +70,7 @@ pub fn generate_ts(input: &TsCodegenInput<'_>) -> Result<GeneratedTs, TsCodegenE
 }
 
 /// Generate TypeScript, JavaScript ESM, `.d.ts`, and source map importing `runtime_module`
-/// (defaults to `"@rvcas/midnight/compact"`; pass `"@midnight-ntwrk/compact-runtime"` to opt into the legacy runtime).
+/// (defaults to `"@rvcas/midnight/compact"`).
 pub fn generate_ts_with_runtime(
     input: &TsCodegenInput<'_>,
     runtime_module: &str,

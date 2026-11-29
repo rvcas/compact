@@ -20,7 +20,8 @@ import * as compactNode from "../../src/compact-node.js";
 import * as compactWasm from "../../src/compact-wasm.js";
 import { nativeEngine } from "../../src/node.js";
 import { wasmEngine } from "../../src/wasm.js";
-import { createContractSimulator } from "../../src/testing.js";
+import { createContractSimulator as createNodeSimulator } from "../../src/testing-node.js";
+import { createContractSimulator as createWasmSimulator } from "../../src/testing-wasm.js";
 import { compact as compactVitePlugin } from "../../src/vite.js";
 
 describe("@rvcas/midnight core", () => {
@@ -137,8 +138,11 @@ describe("@rvcas/midnight/compact", () => {
     expect(() => assert(false, "boom")).toThrow("failed assert: boom");
   });
 
-  test("executes Impact VM counter identically on both native (napi-rs) and WASM engines", () => {
-    for (const runtime of [compactNode, compactWasm]) {
+  test("executes Impact VM counter identically on both native (napi-rs) and WASM engines with zero setup", () => {
+    for (const [runtime, makeSimulator] of [
+      [compactNode, createNodeSimulator],
+      [compactWasm, createWasmSimulator],
+    ] as const) {
       const contract = {
         witnesses: {},
         impureCircuits: {
@@ -160,11 +164,11 @@ describe("@rvcas/midnight/compact", () => {
         },
       };
 
-      const sim = createContractSimulator({
+      // Zero `engine` option needed — conditional export entries auto-bind native/WASM.
+      const sim = makeSimulator({
         contract,
         ledger: (state: compactNode.StateValue) => ({ round: runtime.decodeCounter(state, 0) }),
         initialPrivateState: {},
-        engine: runtime === compactNode ? nativeEngine : wasmEngine,
       });
 
       expect(sim.getLedger().round).toBe(0n);

@@ -104,7 +104,7 @@ export interface MidnightEngine {
 
 let activeEngine: MidnightEngine | null = null;
 
-/** Register the active runtime engine (called automatically by `@rvcas/midnight/node` or `/wasm`). */
+/** Register a fallback runtime engine for engine-agnostic low-level helpers. */
 export function setDefaultEngine(engine: MidnightEngine): void {
   activeEngine = engine;
 }
@@ -113,7 +113,7 @@ export function setDefaultEngine(engine: MidnightEngine): void {
 export function getDefaultEngine(): MidnightEngine {
   if (!activeEngine) {
     throw new Error(
-      "No Midnight engine is registered. Import `@rvcas/midnight/node` (Node.js) or `@rvcas/midnight/wasm` (browser), or call `setDefaultEngine(...)`.",
+      "No Midnight engine is registered. Import from `@rvcas/midnight/compact` or `@rvcas/midnight/testing` (auto-selected per environment), pass `engine` explicitly (`nativeEngine` / `wasmEngine`), or call `setDefaultEngine(...)`.",
     );
   }
   return activeEngine;

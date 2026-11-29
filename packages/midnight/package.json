@@ -41,8 +41,18 @@
       "default": "./dist/wasm.mjs"
     },
     "./testing": {
-      "types": "./dist/testing.d.mts",
-      "default": "./dist/testing.mjs"
+      "browser": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing-wasm.mjs"
+      },
+      "node": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing-node.mjs"
+      },
+      "default": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing-wasm.mjs"
+      }
     },
     "./vite": {
       "types": "./dist/vite.d.mts",

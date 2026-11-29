@@ -25,6 +25,8 @@ export default defineConfig({
       "src/node.ts",
       "src/wasm.ts",
       "src/testing.ts",
+      "src/testing-node.ts",
+      "src/testing-wasm.ts",
       "src/vite.ts",
     ],
     format: ["esm"],

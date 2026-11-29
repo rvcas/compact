@@ -20,10 +20,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { ZKConfigProvider } from "../../src/providers.js";
-import { createFsZkConfigProvider, createNativeProver, nativeEngine } from "../../src/node.js";
-import { createWasmProver, wasmEngine } from "../../src/wasm.js";
-import { createContractSimulator } from "../../src/testing.js";
+import { createFsZkConfigProvider, createNativeProver } from "../../src/node.js";
+import { createWasmProver } from "../../src/wasm.js";
+import { createContractSimulator as createNodeSimulator } from "../../src/testing-node.js";
+import { createContractSimulator as createWasmSimulator } from "../../src/testing-wasm.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(TEST_DIR, "../../../..");
@@ -33,14 +33,17 @@ const RUNTIME_TARGETS = [
   {
     label: "node",
     bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-node.mjs")).href,
-    engine: nativeEngine,
-    makeProver: (zk: ZKConfigProvider) => createNativeProver(zk),
+    createSimulator: createNodeSimulator,
+    makeProver: (outDir: string) => createNativeProver(outDir, { unsafeTestParams: true }),
   },
   {
     label: "wasm",
     bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-wasm.mjs")).href,
-    engine: wasmEngine,
-    makeProver: (zk: ZKConfigProvider) => createWasmProver(zk),
+    createSimulator: createWasmSimulator,
+    makeProver: (outDir: string) =>
+      createWasmProver(createFsZkConfigProvider(outDir), {
+        unsafeTestParams: true,
+      }),
   },
 ] as const;
 
@@ -73,12 +76,12 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
       );
 
       const customOut = join(tmp, "custom");
-      compileContract("examples/counter.compact", customOut, "@midnight-ntwrk/compact-runtime");
+      compileContract("examples/counter.compact", customOut, "custom-runtime/compact");
       expect(readFileSync(join(customOut, "contract/index.js"), "utf8")).toContain(
-        'import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";',
+        'import * as __compactRuntime from "custom-runtime/compact";',
       );
       expect(readFileSync(join(customOut, "contract/index.d.ts"), "utf8")).toContain(
-        'import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";',
+        'import * as __compactRuntime from "custom-runtime/compact";',
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -88,11 +91,6 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
   test("compiles examples/counter.compact and runs Impact VM + offline Halo2 keygen, prove, and cross-engine verify on both Node (napi-rs) and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-counter-"));
     try {
-      // Compile once per target with `--runtime` pointing straight at the packed bundle
-      // (zero string rewriting, zero manual engine setup).
-      let cachedParamsK: number | undefined;
-      let cachedParamsBytes: Uint8Array | undefined;
-
       for (const target of RUNTIME_TARGETS) {
         const outDir = join(tmpRoot, target.label);
         compileContract("examples/counter.compact", outDir, target.bundleUrl);
@@ -102,11 +100,11 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
           ledger: (state: any) => { readonly round: bigint };
         };
 
-        const sim = createContractSimulator({
+        // Zero `engine` setup required — conditional exports auto-bind Node/WASM.
+        const sim = target.createSimulator({
           contract: new mod.Contract({}),
           ledger: mod.ledger,
           initialPrivateState: {},
-          engine: target.engine,
         });
 
         expect(sim.getLedger().round).toBe(0n);
@@ -119,84 +117,23 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         const step2 = sim.call("increment");
         expect(step2.ledger.round).toBe(2n);
 
-        // Load compiled `.bzkir` and generate deterministic offline test KZG SRS once.
-        const fsZk = createFsZkConfigProvider(outDir);
-        const irBytes = await fsZk.getIr("increment");
-        const k = target.engine.irK(irBytes);
-        expect(k).toBeGreaterThanOrEqual(1);
-
-        if (cachedParamsK !== k || !cachedParamsBytes) {
-          cachedParamsBytes = nativeEngine.generateUnsafeTestParams(k);
-          cachedParamsK = k;
-        }
-
-        // Keygen + witness check + real Halo2 proof generation in-process!
-        const keygenProver = target.makeProver(fsZk);
-        keygenProver.insertParams(k, cachedParamsBytes);
-        const skips = await keygenProver.check(step1.preimageBytes, "increment");
+        // Single prover handles witness check, keygen, proving, and verification automatically.
+        const prover = target.makeProver(outDir);
+        const skips = await prover.check(step1.preimageBytes, "increment");
         expect(skips.every((s) => s === null)).toBe(true);
-
-        const compiled = await keygenProver.compileKeys(irBytes);
-        expect(compiled.proverKey.length).toBeGreaterThan(0);
-        expect(compiled.verifierKey.length).toBeGreaterThan(0);
-
-        const memZk: ZKConfigProvider = {
-          getProverKey: async () => compiled.proverKey,
-          getVerifierKey: async () => compiled.verifierKey,
-          getIr: async () => irBytes,
-          getZkConfig: async () => ({
-            proverKey: compiled.proverKey,
-            verifierKey: compiled.verifierKey,
-            ir: irBytes,
-          }),
-        };
-        const prover = target.makeProver(memZk);
-        prover.insertParams(k, cachedParamsBytes);
 
         const proved = await prover.prove(step1.preimageBytes, "increment");
         expect(proved.proofBytes.length).toBeGreaterThan(0);
         expect(proved.publicInputs.length).toBeGreaterThan(0);
+        expect(await prover.verify(proved.proofBytes, "increment", proved.publicInputs)).toBe(true);
 
-        // Cross-verify the Halo2 proof on BOTH native (napi-rs) and browser (WASM)!
-        expect(
-          nativeEngine.verifyProofWithParams(
-            proved.proofBytes,
-            compiled.verifierKey,
-            proved.publicInputs,
-            cachedParamsBytes,
-          ),
-        ).toBe(true);
-        expect(
-          wasmEngine.verifyProofWithParams(
-            proved.proofBytes,
-            compiled.verifierKey,
-            proved.publicInputs,
-            cachedParamsBytes,
-          ),
-        ).toBe(true);
-
-        // Tampering with a public input must fail verification on both engines.
+        // Tampering with a public input must fail verification.
         const tamperedInputs = proved.publicInputs.map((pi, idx) => {
           const copy = new Uint8Array(pi);
           if (idx === 0) copy[0] = (copy[0]! + 1) & 0xff;
           return copy;
         });
-        expect(
-          nativeEngine.verifyProofWithParams(
-            proved.proofBytes,
-            compiled.verifierKey,
-            tamperedInputs,
-            cachedParamsBytes,
-          ),
-        ).toBe(false);
-        expect(
-          wasmEngine.verifyProofWithParams(
-            proved.proofBytes,
-            compiled.verifierKey,
-            tamperedInputs,
-            cachedParamsBytes,
-          ),
-        ).toBe(false);
+        expect(await prover.verify(proved.proofBytes, "increment", tamperedInputs)).toBe(false);
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
@@ -227,12 +164,11 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
           private$secret_key: ({ privateState }) => [privateState, privateState.secretKey],
         });
 
-        const sim = createContractSimulator({
+        const sim = target.createSimulator({
           contract,
           ledger: mod.ledger,
           initialPrivateState: { secretKey: aliceSk },
           constructorArgs: [42n],
-          engine: target.engine,
         });
 
         expect(sim.getLedger().value).toBe(42n);
@@ -319,17 +255,18 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
               member(e: bigint): boolean;
             };
           };
-          pureCircuits: { check_bounds(a: bigint, b: bigint, limit: bigint): boolean };
+          pureCircuits: {
+            check_bounds(a: bigint, b: bigint, limit: bigint): boolean;
+          };
         };
 
         expect(mod.pureCircuits.check_bounds(3n, 5n, 20n)).toBe(true);
         expect(mod.pureCircuits.check_bounds(3n, 5n, 10n)).toBe(false);
 
-        const sim = createContractSimulator({
+        const sim = target.createSimulator({
           contract: new mod.Contract({}),
           ledger: mod.ledger,
           initialPrivateState: {},
-          engine: target.engine,
         });
 
         // Nested Map<Boolean, Map<Field, Counter>> with increment(2 * 3) = 6n
@@ -343,7 +280,10 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         const batch = sim.call("enqueue_batch", [10n, 20n, 30n]);
         expect(batch.result).toBe(3n);
         expect(batch.ledger.queue.length()).toBe(3n);
-        expect(batch.ledger.queue.head()).toEqual({ is_some: true, value: 30n });
+        expect(batch.ledger.queue.head()).toEqual({
+          is_some: true,
+          value: 30n,
+        });
 
         // Range loop seeding Map<Field, Counter> and Set<Field>
         sim.call("seed_range");

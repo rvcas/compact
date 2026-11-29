@@ -151,24 +151,77 @@ export function createFsZkConfigProvider(buildDir: string): ZKConfigProvider {
   return { getZkConfig, getProverKey, getVerifierKey, getIr };
 }
 
+/** Options for `createNativeProver`. */
+export interface NativeProverOptions {
+  /**
+   * Generate insecure offline KZG SRS + circuit keys on demand when `.prover`/`.verifier`
+   * artifacts are absent (e.g. contracts built with `--skip-zk` in offline tests). Never use in production.
+   */
+  readonly unsafeTestParams?: boolean;
+}
+
 /**
  * Embedded native multi-core Halo2 `ProofProvider` backed by `midnight-napi`.
  *
+ * Accepts either a `compact build` output directory path or a `ZKConfigProvider`.
  * Runs Halo2 proving off the JS event loop via libuv worker threads with zero-copy SRS caching —
  * zero Docker proof server required.
  */
-export function createNativeProver(zkConfigProvider: ZKConfigProvider): ProofProvider & {
+export function createNativeProver(
+  zkConfigOrDir: string | ZKConfigProvider,
+  options: NativeProverOptions = {},
+): ProofProvider & {
   insertParams(k: number, rawBytes: Uint8Array): void;
+  registerKeys(circuitId: string, material: ProvingKeyMaterial): void;
 } {
+  const zkConfigProvider =
+    typeof zkConfigOrDir === "string" ? createFsZkConfigProvider(zkConfigOrDir) : zkConfigOrDir;
   const handle = new native.NativeProverHandle();
+  const customParams = new Map<number, Uint8Array>();
+  const registeredKeys = new Map<string, ProvingKeyMaterial>();
+
+  function ensureTestParams(k: number): Uint8Array {
+    let raw = customParams.get(k);
+    if (!raw) {
+      raw = native.generateUnsafeTestParams(k);
+      handle.insertParams(k, raw);
+      customParams.set(k, raw);
+    }
+    return raw;
+  }
+
+  async function resolveMaterial(circuitId: string): Promise<ProvingKeyMaterial> {
+    const cached = registeredKeys.get(circuitId);
+    if (cached) return cached;
+
+    if (!options.unsafeTestParams) {
+      return zkConfigProvider.getZkConfig(circuitId);
+    }
+
+    const ir = await zkConfigProvider.getIr(circuitId);
+    ensureTestParams(native.irK(ir));
+    const compiled = await handle.compileKeys(ir);
+    const material: ProvingKeyMaterial = {
+      proverKey: compiled.proverKey,
+      verifierKey: compiled.verifierKey,
+      ir,
+    };
+    registeredKeys.set(circuitId, material);
+    return material;
+  }
 
   return {
     insertParams(k: number, rawBytes: Uint8Array): void {
       handle.insertParams(k, rawBytes);
+      customParams.set(k, rawBytes);
+    },
+
+    registerKeys(circuitId: string, material: ProvingKeyMaterial): void {
+      registeredKeys.set(circuitId, material);
     },
 
     async check(preimageBytes: Uint8Array, circuitId: string): Promise<Array<number | null>> {
-      const ir = await zkConfigProvider.getIr(circuitId);
+      const ir = registeredKeys.get(circuitId)?.ir ?? (await zkConfigProvider.getIr(circuitId));
       return native.checkPreimage(preimageBytes, ir).map((v) => v ?? null);
     },
 
@@ -177,7 +230,7 @@ export function createNativeProver(zkConfigProvider: ZKConfigProvider): ProofPro
       circuitId: string,
       overwriteBindingInput?: Uint8Array,
     ): Promise<ProveResult> {
-      const { proverKey, ir } = await zkConfigProvider.getZkConfig(circuitId);
+      const { proverKey, ir } = await resolveMaterial(circuitId);
       const res = await handle.proveWithMaterial(
         preimageBytes,
         proverKey,
@@ -196,11 +249,22 @@ export function createNativeProver(zkConfigProvider: ZKConfigProvider): ProofPro
       circuitId: string,
       publicInputs: Uint8Array[],
     ): Promise<boolean> {
-      const vk = await zkConfigProvider.getVerifierKey(circuitId);
+      const material = registeredKeys.get(circuitId);
+      const vk = material ? material.verifierKey : await zkConfigProvider.getVerifierKey(circuitId);
+      if (customParams.size > 0) {
+        const ir = material ? material.ir : await zkConfigProvider.getIr(circuitId);
+        const params = customParams.get(native.irK(ir));
+        if (params) {
+          return native.verifyProofWithParams(proofBytes, vk, publicInputs, params);
+        }
+      }
       return native.verifyProof(proofBytes, vk, publicInputs);
     },
 
     async compileKeys(irBytes: Uint8Array): Promise<CompiledKeys> {
+      if (options.unsafeTestParams) {
+        ensureTestParams(native.irK(irBytes));
+      }
       return handle.compileKeys(irBytes);
     },
   };

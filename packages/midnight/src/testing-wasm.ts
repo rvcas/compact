@@ -1,0 +1,54 @@
+// This file is part of Compact.
+// Copyright (C) 2025 Midnight Foundation
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Browser / edge conditional export entry for `@rvcas/midnight/testing`.
+ *
+ * Automatically binds `createContractSimulator` to the WebAssembly engine with zero setup.
+ */
+
+import { wasmEngine } from "./wasm.js";
+import {
+  createContractSimulator as baseCreateContractSimulator,
+  type CompiledContract,
+  type ContractSimulator,
+  type SimulationCallResult,
+} from "./testing.js";
+import type { CircuitContext, CircuitResults, StateValue } from "./compact.js";
+import type { MidnightEngine } from "./engine.js";
+
+export type { CompiledContract, ContractSimulator, SimulationCallResult };
+
+/** Create an in-memory simulator backed by the WebAssembly engine by default. */
+export function createContractSimulator<
+  PS,
+  W,
+  L,
+  C extends Record<
+    string,
+    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+  >,
+>(options: {
+  contract: CompiledContract<PS, W, C>;
+  ledger: (state: StateValue) => L;
+  initialPrivateState: PS;
+  constructorArgs?: readonly unknown[];
+  initialState?: StateValue;
+  contractAddress?: Uint8Array;
+  coinPublicKey?: Uint8Array;
+  engine?: MidnightEngine;
+}): ContractSimulator<PS, L, C> {
+  return baseCreateContractSimulator({ ...options, engine: options.engine ?? wasmEngine });
+}
