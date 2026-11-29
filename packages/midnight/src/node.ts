@@ -24,11 +24,17 @@ import { fileURLToPath } from "node:url";
 import * as native from "@rvcas/midnight-native";
 
 import type {
+  BuildCallTxInput,
   BuildPreimageInput,
+  BuiltDeployTx,
   CompiledKeys,
+  DeployOperation,
   EcPoint,
+  LocalApplyResult,
+  LocalLedgerEngine,
   MidnightEngine,
   ProveResult,
+  ProvenTx,
   VmQueryResult,
 } from "./engine.js";
 import {
@@ -135,6 +141,41 @@ export const nativeEngine: MidnightEngine = {
     paramsBytes: Uint8Array,
   ): boolean {
     return native.verifyProofWithParams(proofBytes, vkBytes, publicInputs, paramsBytes);
+  },
+  buildDeployTx(
+    networkId: string,
+    initialStateBytes: Uint8Array,
+    operations: DeployOperation[],
+    ttlSecs: bigint,
+  ): BuiltDeployTx {
+    return native.buildDeployTx(networkId, initialStateBytes, operations, ttlSecs);
+  },
+  buildCallTx(input: BuildCallTxInput): Uint8Array {
+    return native.buildCallTx(input);
+  },
+  txHash(sealedTxBytes: Uint8Array): Uint8Array {
+    return native.txHash(sealedTxBytes);
+  },
+  createLocalLedger(networkId: string): LocalLedgerEngine {
+    const ledger = new native.LocalLedgerHandle(networkId);
+    return {
+      applyTx(
+        sealedTxBytes: Uint8Array,
+        nowSecs: bigint,
+        verifyProofs: boolean,
+        enforceBalancing: boolean,
+      ): LocalApplyResult {
+        const res = ledger.applyTx(sealedTxBytes, nowSecs, verifyProofs, enforceBalancing);
+        return {
+          txHash: res.txHash,
+          status: res.status as LocalApplyResult["status"],
+          error: res.error ?? undefined,
+        };
+      },
+      contractStateBytes(contractAddress: Uint8Array): Uint8Array | null {
+        return ledger.contractStateBytes(contractAddress) ?? null;
+      },
+    };
   },
 };
 
@@ -269,6 +310,23 @@ export function createNativeProver(
 
     registerKeys(circuitId: string, material: ProvingKeyMaterial): void {
       registeredKeys.set(circuitId, material);
+      handle.registerKey(circuitId, material.proverKey, material.verifierKey, material.ir);
+    },
+
+    async getVerifierKey(circuitId: string): Promise<Uint8Array> {
+      const material = await resolveMaterial(circuitId);
+      return material.verifierKey;
+    },
+
+    async proveTx(
+      unprovenTxBytes: Uint8Array,
+      circuitIds: readonly string[] = [],
+    ): Promise<ProvenTx> {
+      for (const id of circuitIds) {
+        const mat = await resolveMaterial(id);
+        handle.registerKey(id, mat.proverKey, mat.verifierKey, mat.ir);
+      }
+      return handle.proveTx(unprovenTxBytes);
     },
 
     async check(preimageBytes: Uint8Array, circuitId: string): Promise<Array<number | null>> {

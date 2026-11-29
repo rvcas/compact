@@ -22,12 +22,26 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { createProver as createNodeUnifiedProver } from "../../src/index-node.js";
-import { createProver as createWasmUnifiedProver } from "../../src/index-wasm.js";
+import {
+  connectContract as connectNodeContract,
+  createProver as createNodeUnifiedProver,
+  deployContract as deployNodeContract,
+} from "../../src/index-node.js";
+import {
+  connectContract as connectWasmContract,
+  createProver as createWasmUnifiedProver,
+  deployContract as deployWasmContract,
+} from "../../src/index-wasm.js";
 import { createFsZkConfigProvider } from "../../src/node.js";
 import type { ArtifactManifest } from "../../src/providers.js";
-import { createContractSimulator as createNodeSimulator } from "../../src/testing-node.js";
-import { createContractSimulator as createWasmSimulator } from "../../src/testing-wasm.js";
+import {
+  createContractSimulator as createNodeSimulator,
+  createLocalNetwork as createNodeLocalNetwork,
+} from "../../src/testing-node.js";
+import {
+  createContractSimulator as createWasmSimulator,
+  createLocalNetwork as createWasmLocalNetwork,
+} from "../../src/testing-wasm.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(TEST_DIR, "../../../..");
@@ -199,6 +213,86 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
     } finally {
       await new Promise<void>((res) => server.close(() => res()));
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("deploys, proves, calls, and reconnects examples/counter.compact against a real Midnight v9 LocalNetwork on both Node (napi-rs) and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-ledger-v9-"));
+    try {
+      const targets = [
+        {
+          label: "node",
+          bundleUrl: RUNTIME_TARGETS[0].bundleUrl,
+          createNetwork: createNodeLocalNetwork,
+          deploy: deployNodeContract,
+          connect: connectNodeContract,
+          makeProver: (mod: { artifacts: ArtifactManifest }) =>
+            createNodeUnifiedProver(mod, { unsafeTestParams: true }),
+        },
+        {
+          label: "wasm",
+          bundleUrl: RUNTIME_TARGETS[1].bundleUrl,
+          createNetwork: createWasmLocalNetwork,
+          deploy: deployWasmContract,
+          connect: connectWasmContract,
+          makeProver: (_mod: { artifacts: ArtifactManifest }, outDir: string) =>
+            createWasmUnifiedProver(createFsZkConfigProvider(outDir), { unsafeTestParams: true }),
+        },
+      ] as const;
+
+      for (const t of targets) {
+        const outDir = join(tmpRoot, t.label);
+        compileContract("examples/counter.compact", outDir, t.bundleUrl);
+
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+          Contract: new (witnesses: Record<string, never>) => any;
+          ledger: (state: any) => { readonly round: bigint };
+          artifacts: ArtifactManifest;
+        };
+
+        const network = t.createNetwork();
+        let balancedCount = 0;
+        const wallet = {
+          coinPublicKey: "00".repeat(32),
+          encryptionPublicKey: "00".repeat(32),
+          async balanceTx(txBytes: Uint8Array): Promise<Uint8Array> {
+            balancedCount += 1;
+            return txBytes;
+          },
+        };
+
+        const deployed = await t.deploy(mod, {
+          network,
+          prover: t.makeProver(mod, outDir),
+          wallet,
+        });
+
+        expect(deployed.address).toMatch(/^[0-9a-f]{64}$/);
+        expect(deployed.deployTxHash).toMatch(/^[0-9a-f]{64}$/);
+        expect((await deployed.ledger()).round).toBe(0n);
+
+        // Call typed `deployed.call.increment()` -> real ledger-v9 call tx + Halo2 proof + LedgerState.apply!
+        const r1 = await deployed.call.increment();
+        expect(r1.txHash).toMatch(/^[0-9a-f]{64}$/);
+        expect(r1.txBytes.length).toBeGreaterThan(0);
+        expect(r1.finalized?.status).toBe("succeed");
+        expect(r1.ledger.round).toBe(1n);
+
+        const r2 = await deployed.call.increment();
+        expect(r2.ledger.round).toBe(2n);
+        expect(balancedCount).toBe(3); // 1 deploy + 2 calls
+
+        // Reconnect by address and verify live state read directly from LedgerState.
+        const attached = await t.connect(mod, {
+          address: deployed.address,
+          network,
+          prover: t.makeProver(mod, outDir),
+        });
+        expect((await attached.ledger()).round).toBe(2n);
+        expect(network.blockHeight()).toBe(3n);
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 

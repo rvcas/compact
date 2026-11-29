@@ -22,14 +22,28 @@
 import { nativeEngine } from "./node.js";
 import {
   createContractSimulator as baseCreateContractSimulator,
+  createLocalNetwork as baseCreateLocalNetwork,
   type CompiledContract,
   type ContractSimulator,
+  type LocalNetwork,
+  type LocalNetworkOptions,
   type SimulationCallResult,
 } from "./testing.js";
 import type { CircuitContext, CircuitResults, StateValue } from "./compact.js";
 import type { MidnightEngine } from "./engine.js";
 
-export type { CompiledContract, ContractSimulator, SimulationCallResult };
+export type {
+  CompiledContract,
+  ContractSimulator,
+  LocalNetwork,
+  LocalNetworkOptions,
+  SimulationCallResult,
+};
+
+/** Create a zero-Docker in-memory Midnight v9 ledger network backed by native `napi-rs`. */
+export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetwork {
+  return baseCreateLocalNetwork({ ...options, engine: options.engine ?? nativeEngine });
+}
 
 /** Create an in-memory simulator backed by the native Node.js engine by default. */
 export function createContractSimulator<

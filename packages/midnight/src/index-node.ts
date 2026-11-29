@@ -16,13 +16,21 @@
 /**
  * Node.js conditional export entry for `@rvcas/midnight`.
  *
- * Exposes the unified `createProver(source, options?)` backed lazily by native `napi-rs`,
- * automatically dispatching local directories, `file://` URLs, `http(s)://` URLs,
- * compiled contract `artifacts` manifests (hashed or unhashed), and custom `ZKConfigProvider`s.
+ * Exposes `createProver`, `deployContract`, and `connectContract` backed lazily by native
+ * `napi-rs` so importing utilities like `bytesToHex` incurs zero native addon overhead.
  */
 
 export * from "./index.js";
 
+import {
+  connectContractWithEngine,
+  deployContractWithEngine,
+  type ConnectContractOptions,
+  type ContractModule,
+  type DeployContractOptions,
+  type DeployedContract,
+} from "./client.js";
+import type { CircuitContext, CircuitResults } from "./compact.js";
 import {
   createLazyProver,
   type ProverHandle,
@@ -42,4 +50,40 @@ export function createProver(source: ProverSource, options?: ProverOptions): Pro
     const { createNativeProver } = await import("./node.js");
     return createNativeProver(source, options);
   });
+}
+
+/** Deploy a compiled Compact contract to a Midnight network (local dev ledger or live node). */
+export async function deployContract<
+  PS,
+  W,
+  L,
+  C extends Record<
+    string,
+    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+  >,
+  InitArgs extends readonly unknown[] = readonly unknown[],
+>(
+  contractModule: ContractModule<PS, W, L, C, InitArgs>,
+  options: DeployContractOptions<PS, W, InitArgs>,
+): Promise<DeployedContract<PS, L, C>> {
+  const { nativeEngine } = await import("./node.js");
+  return deployContractWithEngine(contractModule, options, nativeEngine, createProver);
+}
+
+/** Connect to an existing deployed Compact contract with strongly-typed `call.<circuit>(...)` methods. */
+export async function connectContract<
+  PS,
+  W,
+  L,
+  C extends Record<
+    string,
+    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+  >,
+  InitArgs extends readonly unknown[] = readonly unknown[],
+>(
+  contractModule: ContractModule<PS, W, L, C, InitArgs>,
+  options: ConnectContractOptions<PS, W>,
+): Promise<DeployedContract<PS, L, C>> {
+  const { nativeEngine } = await import("./node.js");
+  return connectContractWithEngine(contractModule, options, nativeEngine, createProver);
 }

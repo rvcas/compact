@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { CompiledKeys, ProveResult } from "./engine.js";
+import type { CompiledKeys, ProveResult, ProvenTx } from "./engine.js";
 
 /** Target Midnight network environment. */
 export type NetworkId = "undeployed" | "preview" | "preprod" | "mainnet";
@@ -90,6 +90,8 @@ export interface ProofProvider {
 export interface ProverHandle extends ProofProvider {
   insertParams(k: number, rawBytes: Uint8Array): void;
   registerKeys(circuitId: string, material: ProvingKeyMaterial): void;
+  getVerifierKey(circuitId: string): Promise<Uint8Array>;
+  proveTx(unprovenTxBytes: Uint8Array, circuitIds?: readonly string[]): Promise<ProvenTx>;
 }
 
 /** Local storage provider for private contract state and contract signing keys. */
@@ -127,6 +129,11 @@ export interface WalletProvider {
 /** Network submission adapter. */
 export interface MidnightProvider {
   submitTx(txBytes: Uint8Array): Promise<string>;
+}
+
+/** Combined read + submit network provider (e.g. local dev ledger or indexer + node RPC). */
+export interface NetworkProvider extends PublicDataProvider, MidnightProvider {
+  readonly networkId?: string;
 }
 
 /** Full bundle of providers required for live network interactions. */
@@ -339,6 +346,64 @@ export function createLazyProver(load: () => Promise<ProverHandle>): ProverHandl
         throw new Error("Prover does not support compileKeys");
       }
       return prover.compileKeys(irBytes);
+    },
+
+    async getVerifierKey(circuitId: string): Promise<Uint8Array> {
+      return (await getProver()).getVerifierKey(circuitId);
+    },
+
+    async proveTx(unprovenTxBytes: Uint8Array, circuitIds?: readonly string[]): Promise<ProvenTx> {
+      return (await getProver()).proveTx(unprovenTxBytes, circuitIds);
+    },
+  };
+}
+
+/** Configuration for the zero-dependency Midnight Node JSON-RPC submission provider. */
+export interface NodeRpcProviderConfig {
+  readonly rpcUrl: string;
+  readonly method?: string;
+  readonly headers?: Record<string, string>;
+}
+
+/**
+ * Runtime-agnostic Midnight Node JSON-RPC `MidnightProvider` using native `fetch` (zero external deps).
+ */
+export function createNodeRpcProvider(config: string | NodeRpcProviderConfig): MidnightProvider {
+  const cfg: NodeRpcProviderConfig = typeof config === "string" ? { rpcUrl: config } : config;
+  const method = cfg.method ?? "author_submitExtrinsic";
+  let nextId = 1;
+
+  return {
+    async submitTx(txBytes: Uint8Array): Promise<string> {
+      const res = await fetch(cfg.rpcUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...cfg.headers,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: nextId++,
+          method,
+          params: [`0x${bytesToHex(txBytes)}`],
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Midnight Node RPC HTTP ${res.status}: ${await res.text()}`);
+      }
+      const payload = (await res.json()) as {
+        result?: string;
+        error?: { code?: number; message?: string };
+      };
+      if (payload.error) {
+        throw new Error(
+          `Midnight Node RPC error (${payload.error.code ?? "unknown"}): ${payload.error.message ?? "submitTx failed"}`,
+        );
+      }
+      if (typeof payload.result !== "string") {
+        throw new Error("Midnight Node RPC response missing transaction hash result");
+      }
+      return payload.result;
     },
   };
 }

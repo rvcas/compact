@@ -21,11 +21,17 @@
 import initWasmModule, * as wasm from "@rvcas/midnight-wasm";
 
 import type {
+  BuildCallTxInput,
   BuildPreimageInput,
+  BuiltDeployTx,
   CompiledKeys,
+  DeployOperation,
   EcPoint,
+  LocalApplyResult,
+  LocalLedgerEngine,
   MidnightEngine,
   ProveResult,
+  ProvenTx,
   VmQueryResult,
 } from "./engine.js";
 import {
@@ -175,6 +181,60 @@ export const wasmEngine: MidnightEngine = {
   ): boolean {
     return wasm.verifyProofWithParams(proofBytes, vkBytes, publicInputs, paramsBytes);
   },
+  buildDeployTx(
+    networkId: string,
+    initialStateBytes: Uint8Array,
+    operations: DeployOperation[],
+    ttlSecs: bigint,
+  ): BuiltDeployTx {
+    return wasm.buildDeployTx(
+      networkId,
+      initialStateBytes,
+      operations.map((op) => op.name),
+      operations.map((op) => op.verifierKey),
+      ttlSecs,
+    ) as BuiltDeployTx;
+  },
+  buildCallTx(input: BuildCallTxInput): Uint8Array {
+    return wasm.buildCallTx(
+      input.networkId,
+      input.contractAddress,
+      input.entryPoint,
+      input.contractStateBytes,
+      input.verifierKeyBytes,
+      input.verifiedOpsJson,
+      input.inputJson,
+      input.outputJson,
+      input.privateTranscriptOutputsJson,
+      input.commCommRand,
+      input.keyLocation,
+      input.ttlSecs,
+    );
+  },
+  txHash(sealedTxBytes: Uint8Array): Uint8Array {
+    return wasm.txHash(sealedTxBytes);
+  },
+  createLocalLedger(networkId: string): LocalLedgerEngine {
+    const ledger = new wasm.LocalLedgerHandle(networkId);
+    return {
+      applyTx(
+        sealedTxBytes: Uint8Array,
+        nowSecs: bigint,
+        verifyProofs: boolean,
+        enforceBalancing: boolean,
+      ): LocalApplyResult {
+        return ledger.applyTx(
+          sealedTxBytes,
+          nowSecs,
+          verifyProofs,
+          enforceBalancing,
+        ) as LocalApplyResult;
+      },
+      contractStateBytes(contractAddress: Uint8Array): Uint8Array | null {
+        return ledger.contractStateBytes(contractAddress) ?? null;
+      },
+    };
+  },
 };
 
 /** Options for `createWasmProver`. */
@@ -264,6 +324,23 @@ export function createWasmProver(
 
     registerKeys(circuitId: string, material: ProvingKeyMaterial): void {
       registeredKeys.set(circuitId, material);
+      handle.registerKey(circuitId, material.proverKey, material.verifierKey, material.ir);
+    },
+
+    async getVerifierKey(circuitId: string): Promise<Uint8Array> {
+      const material = await resolveMaterial(circuitId);
+      return material.verifierKey;
+    },
+
+    async proveTx(
+      unprovenTxBytes: Uint8Array,
+      circuitIds: readonly string[] = [],
+    ): Promise<ProvenTx> {
+      for (const id of circuitIds) {
+        const mat = await resolveMaterial(id);
+        handle.registerKey(id, mat.proverKey, mat.verifierKey, mat.ir);
+      }
+      return handle.proveTx(unprovenTxBytes) as ProvenTx;
     },
 
     async check(preimageBytes: Uint8Array, circuitId: string): Promise<Array<number | null>> {

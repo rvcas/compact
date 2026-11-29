@@ -25,12 +25,18 @@
 export {
   getDefaultEngine,
   setDefaultEngine,
+  type BuildCallTxInput,
   type BuildPreimageInput,
+  type BuiltDeployTx,
   type CompiledKeys,
+  type DeployOperation,
   type EcPoint,
   type GasSummary,
+  type LocalApplyResult,
+  type LocalLedgerEngine,
   type MidnightEngine,
   type ProveResult,
+  type ProvenTx,
   type VmQueryResult,
 } from "./engine.js";
 
@@ -41,6 +47,7 @@ export {
   createManifestZkConfigProvider,
   createMemoryPrivateStateProvider,
   createMemoryZkConfigProvider,
+  createNodeRpcProvider,
   hexToBytes,
   type ArtifactManifest,
   type CircuitArtifactUrls,
@@ -49,6 +56,8 @@ export {
   type MidnightProvider,
   type MidnightProviders,
   type NetworkId,
+  type NetworkProvider,
+  type NodeRpcProviderConfig,
   type ParamsFetcher,
   type ParamsSource,
   type PrivateStateProvider,
@@ -61,3 +70,12 @@ export {
   type WalletProvider,
   type ZKConfigProvider,
 } from "./providers.js";
+
+export type {
+  BoundCircuits,
+  CallTxResult,
+  ConnectContractOptions,
+  ContractModule,
+  DeployContractOptions,
+  DeployedContract,
+} from "./client.js";

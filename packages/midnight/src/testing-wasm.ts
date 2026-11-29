@@ -22,14 +22,28 @@
 import { wasmEngine } from "./wasm.js";
 import {
   createContractSimulator as baseCreateContractSimulator,
+  createLocalNetwork as baseCreateLocalNetwork,
   type CompiledContract,
   type ContractSimulator,
+  type LocalNetwork,
+  type LocalNetworkOptions,
   type SimulationCallResult,
 } from "./testing.js";
 import type { CircuitContext, CircuitResults, StateValue } from "./compact.js";
 import type { MidnightEngine } from "./engine.js";
 
-export type { CompiledContract, ContractSimulator, SimulationCallResult };
+export type {
+  CompiledContract,
+  ContractSimulator,
+  LocalNetwork,
+  LocalNetworkOptions,
+  SimulationCallResult,
+};
+
+/** Create a zero-Docker in-memory Midnight v9 ledger network backed by WebAssembly. */
+export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetwork {
+  return baseCreateLocalNetwork({ ...options, engine: options.engine ?? wasmEngine });
+}
 
 /** Create an in-memory simulator backed by the WebAssembly engine by default. */
 export function createContractSimulator<

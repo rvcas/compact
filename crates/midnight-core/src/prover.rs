@@ -224,7 +224,7 @@ impl ParamsProverProvider for SingleParamProvider {
     }
 }
 
-fn poll_ready_now<F: Future>(fut: F) -> Result<F::Output, MidnightError> {
+pub(crate) fn poll_ready_now<F: Future>(fut: F) -> Result<F::Output, MidnightError> {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
     let fut = pin!(fut);
@@ -283,6 +283,15 @@ impl NativeProver {
                     ir_source,
                 },
             );
+    }
+
+    /// Look up previously registered key material by `key_location`.
+    pub fn get_registered_key(&self, key_location: &str) -> Option<ProvingKeyMaterial> {
+        self.keys_cache
+            .read()
+            .expect("keys_cache lock not poisoned")
+            .get(key_location)
+            .cloned()
     }
 
     /// Fetch (if not cached) and return the zero-copy `ParamsProver` for degree `k`.

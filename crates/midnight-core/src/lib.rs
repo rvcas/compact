@@ -21,6 +21,7 @@
 pub mod crypto;
 pub mod error;
 pub mod prover;
+pub mod tx;
 pub mod vm;
 
 pub use error::MidnightError;
@@ -159,5 +160,119 @@ mod tests {
             .is_err(),
             "tampered statement must fail Halo2 verification"
         );
+    }
+
+    #[test]
+    fn ledger_v9_deploy_prove_call_and_apply() {
+        use crate::prover::NativeProver;
+        use crate::tx::{
+            CallTxInput, LocalLedger, LocalTxStatus, build_call_tx, build_deploy_tx, prove_tx,
+            tx_hash,
+        };
+        use crate::vm::{deserialize_state_value, serialize_state_value};
+
+        // 1. Compile counter.compact -> .bzkir and offline test (pk, vk).
+        let src = include_str!("../../../examples/counter.compact");
+        let file =
+            compact_span::SourceFile::new(compact_span::FileId(0), "counter.compact", None, src);
+        let parsed = compact_parser::parse(&file);
+        assert!(!parsed.diagnostics.has_errors());
+        let checked = compact_sema::check(&file, &parsed.ast);
+        assert!(!checked.diagnostics.has_errors());
+        let circuits = compact_circuit::lower_to_circuits(&checked.program).circuits;
+        let inc = circuits
+            .iter()
+            .find(|c| c.name == "increment")
+            .expect("increment circuit");
+        let zkir = compact_codegen_zkir::generate_zkir(inc).unwrap();
+        let k = ir_k(&zkir.bzkir).unwrap();
+        let test_srs = crate::prover::generate_unsafe_test_params(k).unwrap();
+
+        let prover = NativeProver::new();
+        prover.insert_params(k, &test_srs).unwrap();
+        let (pk_bytes, vk_bytes, _) = prover.compile_keys(&zkir.bzkir).unwrap();
+        prover.register_key(
+            "increment",
+            pk_bytes.clone(),
+            vk_bytes.clone(),
+            zkir.bzkir.clone(),
+        );
+
+        // 2. Build a real sealed Midnight v9 ContractDeploy transaction & apply to LocalLedger.
+        let initial_state = state_value_array(vec![state_value_counter(0)]);
+        let initial_state_bytes = serialize_state_value(&initial_state).unwrap();
+        let deployed = build_deploy_tx(
+            "undeployed",
+            &initial_state_bytes,
+            &[("increment".to_string(), vk_bytes.clone())],
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(tx_hash(&deployed.tx_bytes).unwrap(), deployed.tx_hash);
+
+        let ledger = LocalLedger::new("undeployed");
+        let deploy_res = ledger
+            .apply_tx(&deployed.tx_bytes, 100, false, false)
+            .unwrap();
+        assert_eq!(deploy_res.status, LocalTxStatus::Succeed);
+
+        let onchain_state_0_bytes = ledger
+            .contract_state_bytes(deployed.contract_address)
+            .unwrap()
+            .expect("deployed contract must exist in LedgerState");
+        let onchain_state_0 = deserialize_state_value(&onchain_state_0_bytes).unwrap();
+        assert_eq!(read_counter_at(&onchain_state_0, 0).unwrap(), 0);
+
+        // 3. Execute increment ops in gather mode -> build unproven ContractCall tx -> prove & seal!
+        let ops = vec![
+            Op::Idx {
+                cached: false,
+                push_path: true,
+                path: vec![Key::Value(expect_checked(0u8))].into(),
+            },
+            Op::Addi { immediate: 1 },
+            Op::Ins { cached: true, n: 1 },
+        ];
+        let gather = query_gather(&onchain_state_0, deployed.contract_address, &ops).unwrap();
+        assert_eq!(read_counter_at(&gather.state, 0).unwrap(), 1);
+
+        let unproven_call = build_call_tx(&CallTxInput {
+            network_id: "undeployed".into(),
+            contract_address: deployed.contract_address,
+            entry_point: "increment".into(),
+            contract_state_bytes: onchain_state_0_bytes,
+            verifier_key_bytes: vk_bytes,
+            verified_ops: gather.verified_ops,
+            input: AlignedValue {
+                value: Value(vec![]),
+                alignment: <() as Aligned>::alignment(),
+            },
+            output: AlignedValue {
+                value: Value(vec![]),
+                alignment: <() as Aligned>::alignment(),
+            },
+            private_transcript_outputs: vec![],
+            comm_comm_rand: Fr::from(42u64),
+            key_location: "increment".into(),
+            ttl_secs: 1_000,
+        })
+        .unwrap();
+
+        let proven_call = prove_tx(&prover, &unproven_call).unwrap();
+        assert!(!proven_call.tx_bytes.is_empty());
+        assert_eq!(tx_hash(&proven_call.tx_bytes).unwrap(), proven_call.tx_hash);
+
+        // 4. Apply the proven & sealed ContractCall tx to LocalLedger -> on-chain round == 1!
+        let call_res = ledger
+            .apply_tx(&proven_call.tx_bytes, 100, false, false)
+            .unwrap();
+        assert_eq!(call_res.status, LocalTxStatus::Succeed, "{call_res:?}");
+
+        let onchain_state_1_bytes = ledger
+            .contract_state_bytes(deployed.contract_address)
+            .unwrap()
+            .expect("contract state after call");
+        let onchain_state_1 = deserialize_state_value(&onchain_state_1_bytes).unwrap();
+        assert_eq!(read_counter_at(&onchain_state_1, 0).unwrap(), 1);
     }
 }
