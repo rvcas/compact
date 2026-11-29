@@ -156,6 +156,7 @@ fn conformance_positive_corpus() {
                     skip_zk: true,
                     jobs: None,
                     runtime: None,
+                    opt: Default::default(),
                 },
                 &SilentReporter,
             )
@@ -220,6 +221,7 @@ fn conformance_test_contracts() {
                     skip_zk: true,
                     jobs: None,
                     runtime: None,
+                    opt: Default::default(),
                 },
                 &SilentReporter,
             )
@@ -245,6 +247,7 @@ fn conformance_test_contracts() {
                     skip_zk: true,
                     jobs: None,
                     runtime: None,
+                    opt: Default::default(),
                 },
                 &SilentReporter,
             )

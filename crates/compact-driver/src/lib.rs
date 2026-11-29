@@ -23,7 +23,8 @@ use std::time::Instant;
 
 use compact_artifacts::{render_contract_info, render_contract_manifest};
 use compact_ast::Ast;
-use compact_circuit::lower_to_circuits;
+use compact_circuit::lower_to_circuits_with_options;
+pub use compact_circuit::{OptLevel, OptOptions};
 use compact_codegen_ts::{
     DEFAULT_RUNTIME_MODULE, TsCodegenError, TsCodegenInput, generate_ts_with_runtime,
 };
@@ -151,6 +152,8 @@ pub struct BuildOptions {
     pub jobs: Option<usize>,
     /// Runtime module specifier imported by generated JS/TS (`None` defaults to `@rvcas/midnight/compact`).
     pub runtime: Option<String>,
+    /// Proof-circuit optimization options (`Default`, `O2`, `O3`, `--ledger-opt`).
+    pub opt: OptOptions,
 }
 
 #[derive(Debug, Clone)]
@@ -213,7 +216,7 @@ pub fn build_with_reporter(
     let hir = checked.diagnostics.into_result(checked.program)?;
 
     // Lower proof circuits.
-    let circuit_prog = lower_to_circuits(&hir);
+    let circuit_prog = lower_to_circuits_with_options(&hir, options.opt);
 
     // Generate ZKIR circuits in parallel across all proof circuits.
     let zkir_outputs = circuit_prog
@@ -337,6 +340,7 @@ pub fn build_with_reporter(
                     source_name: &source_name,
                     source_text: file.text(),
                     verifier_key_hashes: &verifier_key_hashes,
+                    circuits: Some(&circuit_prog),
                 },
                 runtime_module,
             )
@@ -550,6 +554,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -619,6 +624,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -674,6 +680,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -745,6 +752,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -799,6 +807,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -870,6 +879,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -924,6 +934,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -974,6 +985,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -1033,6 +1045,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )
@@ -1094,6 +1107,7 @@ mod tests {
                 skip_zk: true,
                 jobs: None,
                 runtime: None,
+                opt: OptOptions::default(),
             },
             &build_reporter,
         )

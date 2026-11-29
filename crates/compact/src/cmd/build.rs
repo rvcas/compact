@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 
 use clap::Args;
-use compact_driver::BuildOptions;
+use compact_driver::{BuildOptions, OptLevel, OptOptions};
 use miette::miette;
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -38,6 +38,26 @@ pub struct BuildArgs {
     /// Runtime module specifier imported by generated contract JS/TS (defaults to `@rvcas/midnight/compact`)
     #[arg(long)]
     pub runtime: Option<String>,
+
+    /// Optimization level: 0/none, 1/default, 2/O2, 3/O3
+    #[arg(short = 'O', long = "opt-level", default_value = "default")]
+    pub opt_level: String,
+
+    /// Enable Tier C cross-statement ledger optimizations (WitnessIfMerge, Ledger*)
+    #[arg(long)]
+    pub ledger_opt: bool,
+}
+
+fn parse_opt_level(raw: &str) -> miette::Result<OptLevel> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "0" | "none" => Ok(OptLevel::None),
+        "1" | "default" => Ok(OptLevel::Default),
+        "2" | "o2" => Ok(OptLevel::O2),
+        "3" | "o3" => Ok(OptLevel::O3),
+        _ => Err(miette!(
+            "invalid --opt-level `{raw}` (expected 0/none, 1/default, 2/O2, or 3/O3)"
+        )),
+    }
 }
 
 impl BuildArgs {
@@ -47,6 +67,7 @@ impl BuildArgs {
 }
 
 pub fn build(args: BuildArgs) -> miette::Result<()> {
+    let level = parse_opt_level(&args.opt_level)?;
     let jobs = match args.jobs {
         Some(0) => return Err(miette!("--jobs must be at least 1")),
         Some(n) => Some(n),
@@ -70,6 +91,10 @@ pub fn build(args: BuildArgs) -> miette::Result<()> {
         skip_zk: args.skip_zk,
         jobs,
         runtime: args.runtime,
+        opt: OptOptions {
+            level,
+            ledger_opt: args.ledger_opt,
+        },
     })?;
 
     Ok(())

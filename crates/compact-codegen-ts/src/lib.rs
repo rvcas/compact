@@ -13,6 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod mir;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -48,6 +50,8 @@ pub struct TsCodegenInput<'a> {
     pub source_text: &'a str,
     /// Map of exported proof circuit name -> lowercase hex SHA-256 of its verifier key.
     pub verifier_key_hashes: &'a BTreeMap<String, String>,
+    /// Optional optimized MIR circuits used when `--ledger-opt` rewrites ledger/witness ops.
+    pub circuits: Option<&'a compact_circuit::CircuitProgram>,
 }
 
 #[derive(Debug, Clone)]
@@ -1665,14 +1669,24 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             self,
         );
 
-        let mut locals = HashMap::new();
-        let (mut stmts, returned) =
-            self.lower_stmts_inner(&circuit.params, &circuit.body, &mut locals, true);
+        let mir_circuit = self.input.circuits.and_then(|prog| {
+            prog.circuits
+                .iter()
+                .find(|pc| pc.name == circuit.name && pc.ledger_optimized)
+        });
+        let stmts = if let Some(mir) = mir_circuit {
+            self.build_mir_circuit_body(circuit, mir)
+        } else {
+            let mut locals = HashMap::new();
+            let (mut stmts, returned) =
+                self.lower_stmts_inner(&circuit.params, &circuit.body, &mut locals, true);
 
-        if !returned {
-            let empty = Expression::new_array_expression(SPAN, ArenaVec::new_in(self), self);
-            stmts.push(self.return_circuit_results(self.oxc_span(circuit.span), empty));
-        }
+            if !returned {
+                let empty = Expression::new_array_expression(SPAN, ArenaVec::new_in(self), self);
+                stmts.push(self.return_circuit_results(self.oxc_span(circuit.span), empty));
+            }
+            stmts
+        };
 
         let mut res_targs = ArenaVec::with_capacity_in(2, self);
         res_targs.push(self.ts_type_ref("T", None));
@@ -3471,6 +3485,7 @@ mod tests {
             source_name: "contract.compact",
             source_text: src,
             verifier_key_hashes: &hashes,
+            circuits: None,
         })
         .unwrap();
         format!(
@@ -3678,5 +3693,46 @@ mod tests {
             file: include_str!("../../../examples/composable_events.compact"),
             compile_ts_bundle
         );
+    }
+
+    #[test]
+    fn mir_codegen_emits_merged_query_ledger_for_ledger_opt() {
+        let src = r#"
+export ledger c1: Counter;
+export ledger c2: Counter;
+export circuit bump(): [] {
+  c1.increment(1);
+  c2.increment(2);
+}
+"#;
+        let mut sm = compact_span::SourceMap::new();
+        let file_id = sm.add_file("mir.compact", src);
+        let file = sm.get(file_id);
+        let parsed = compact_parser::parse(file);
+        let ast = parsed.diagnostics.into_result(parsed.ast).unwrap();
+        let checked = compact_sema::check(file, &ast);
+        let hir = checked.diagnostics.into_result(checked.program).unwrap();
+
+        let circuits = compact_circuit::lower_to_circuits_with_options(
+            &hir,
+            compact_circuit::OptOptions {
+                level: compact_circuit::OptLevel::O3,
+                ledger_opt: true,
+            },
+        );
+        assert!(circuits.circuits[0].ledger_optimized);
+
+        let hashes = BTreeMap::new();
+        let out = generate_ts(&TsCodegenInput {
+            program: &hir,
+            source_name: "mir.compact",
+            source_text: src,
+            verifier_key_hashes: &hashes,
+            circuits: Some(&circuits),
+        })
+        .unwrap();
+
+        // Both increments merged into a single queryLedger call (emitted in both `impureCircuits` and `circuits`).
+        assert_eq!(out.js.matches("queryLedger(").count(), 2, "{}", out.js);
     }
 }

@@ -13,11 +13,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod flatten;
 pub mod optimize;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-pub use optimize::{optimize_circuit, optimize_program};
+pub use flatten::{FlatInstr, FlatProofCircuit};
+pub use optimize::{
+    OptLevel, OptOptions, optimize_circuit, optimize_circuit_with_options, optimize_program,
+    optimize_program_with_options,
+};
 
 use compact_hir::{
     BinaryOp, Circuit, CurveFieldKind, CurveKind, Expr, ExprKind, LedgerAdt, LedgerOp, LocalId,
@@ -316,13 +321,69 @@ fn default_encoded_native_values(program: &Program, ty: &Type) -> Vec<CircuitVal
 }
 
 /// Range constraint required on a circuit input or private witness wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WireConstraint {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WireConstraint {
     None,
     Zero,
     Boolean,
     Bits(u32),
     LessThan { upper: u128, bits: u32 },
+}
+
+/// What private oracle a [`CircuitInstr::Witness`] instruction invokes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WitnessTarget {
+    User(compact_hir::WitnessId),
+    Native(NativeWitnessKind),
+    /// Cross-contract call oracle (receiver wires, contract/method identity).
+    ContractCall {
+        contract: compact_hir::ContractId,
+        method: String,
+    },
+}
+
+/// One typed output wire returned by a witness call, with its range check attached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitnessOut {
+    pub var: CircuitVar,
+    pub val_t: WireType,
+    pub constraint: WireConstraint,
+}
+
+/// Off-circuit JS value handle for `Opaque<T>` pass-through (never enters ZKIR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HostVar {
+    pub id: u32,
+}
+
+/// One argument passed to a witness (wires for circuit values, plus host slots for `Opaque<T>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedVal {
+    pub ty: Type,
+    pub wires: Vec<CircuitVal>,
+    /// Populated only when `ty` contains `Type::Opaque(_)`; ignored by ZKIR, passed through by JS.
+    pub host_vars: Vec<HostVar>,
+}
+
+/// One typed value read from a ledger `Popeq` inside a [`CircuitInstr::Ledger`] transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerRead {
+    pub var: CircuitVar,
+    pub val_t: WireType,
+    /// For non-native types (e.g. `JubjubPoint`, `Secp256k1Point`), the native wires
+    /// produced by `Encode(var)` that appear in `ImpactVmOp::Popeq.results`.
+    /// Empty for `WireType::Native` (where `Popeq` references `var` directly).
+    pub encoded_vars: Vec<CircuitVar>,
+}
+
+/// Preserved HIR parameter metadata on [`ProofCircuit`] for JS codegen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CircuitParam {
+    pub param_id: compact_hir::ParamId,
+    pub name: String,
+    pub ty: Type,
+    pub wires: Vec<CircuitVar>,
+    pub host_vars: Vec<HostVar>,
 }
 
 fn wire_constraints(program: &Program, ty: &Type) -> Vec<WireConstraint> {
@@ -729,18 +790,26 @@ impl ImpactVmOp {
     }
 }
 
-/// Flattened SSA instruction inside a proof circuit.
+/// Structured SSA MIR instruction inside a proof circuit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CircuitInstr {
-    PublicInput {
-        guard: Option<CircuitVal>,
-        val_t: WireType,
-        output: CircuitVar,
+    /// Structured private oracle call.
+    /// Semantics: if `guard == 1`, invoke `target` on `args`, bind `outs` (+ `host_outs`),
+    /// enforce each `out.constraint`, and append to `private_transcript`.
+    /// If `guard == 0`, bind `outs` to default values without calling the oracle.
+    Witness {
+        guard: CircuitVal,
+        target: WitnessTarget,
+        args: Vec<TypedVal>,
+        ret_type: Type,
+        outs: Vec<WitnessOut>,
+        host_outs: Vec<HostVar>,
     },
-    PrivateInput {
-        guard: Option<CircuitVal>,
-        val_t: WireType,
-        output: CircuitVar,
+    /// One grouped Impact VM transaction (replaces interleaved `PublicInput` + `Impact`).
+    Ledger {
+        guard: CircuitVal,
+        reads: Vec<LedgerRead>,
+        ops: Vec<ImpactVmOp>,
     },
     ConstrainToBoolean {
         val: CircuitVal,
@@ -766,10 +835,6 @@ pub enum CircuitInstr {
     Encode {
         input: CircuitVal,
         outputs: Vec<CircuitVar>,
-    },
-    Impact {
-        guard: CircuitVal,
-        op: ImpactVmOp,
     },
     PersistentHash {
         alignment: Vec<AlignmentAtom>,
@@ -882,23 +947,157 @@ pub enum CircuitInstr {
     },
     Assert {
         cond: CircuitVal,
+        message: String,
     },
     Output {
         vals: Vec<CircuitVal>,
     },
 }
 
-/// Flattened representation of an exported proof circuit ready for ZKIR codegen.
+/// Structured MIR representation of an exported proof circuit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofCircuit {
     pub name: String,
     /// Debug name hints indexed by `CircuitVar.id`.
     pub var_names: Vec<String>,
+    /// Preserved HIR parameter metadata for JS codegen.
+    pub params: Vec<CircuitParam>,
+    /// Preserved HIR return type for JS codegen.
+    pub ret_type: Type,
+    /// Off-circuit host return handles if `ret_type` contains `Opaque<T>`.
+    pub ret_host_vars: Vec<HostVar>,
     /// Typed input SSA variables.
     pub inputs: Vec<(CircuitVar, WireType)>,
     /// Typed output wire list produced by the final `Output` instruction.
     pub output_types: Vec<WireType>,
+    /// Optimization level already applied to this circuit (controls ZKIR dead-pure pruning).
+    pub opt_level: OptLevel,
+    /// Whether Tier C (`--ledger-opt`) rewrites have been applied to `Ledger` / `Witness` ops.
+    pub ledger_optimized: bool,
     pub instructions: Vec<CircuitInstr>,
+}
+
+impl ProofCircuit {
+    /// Verify that every [`CircuitInstr::Ledger`] transaction satisfies the ledger well-formedness
+    /// invariants (`Damp/IR/LedgerCheck.lean`):
+    /// - `Popeq.results` across `ops`, left-to-right, equals the native/encoded vars of `reads`
+    /// - all `read.var`s (and encoded vars) are distinct
+    /// - no other operand in `ops` (or `guard`) references any var bound by `reads`.
+    pub fn check_ledger_invariants(&self) -> Result<(), String> {
+        fn check_val_not_in(
+            val: &CircuitVal,
+            forbidden: &HashSet<CircuitVar>,
+            ctx: &str,
+        ) -> Result<(), String> {
+            if let CircuitVal::Var(v) = val
+                && forbidden.contains(v)
+            {
+                return Err(format!(
+                    "{ctx}: operand references variable {:?} bound by the same ledger transaction",
+                    v
+                ));
+            }
+            Ok(())
+        }
+
+        fn check_state_not_in(
+            sv: &ImpactStateValue,
+            forbidden: &HashSet<CircuitVar>,
+            ctx: &str,
+        ) -> Result<(), String> {
+            match sv {
+                ImpactStateValue::Cell { values, .. } => {
+                    for v in values {
+                        check_val_not_in(v, forbidden, ctx)?;
+                    }
+                }
+                ImpactStateValue::Array(elems) => {
+                    for e in elems {
+                        check_state_not_in(e, forbidden, ctx)?;
+                    }
+                }
+                ImpactStateValue::Null
+                | ImpactStateValue::EmptyMap
+                | ImpactStateValue::MerkleTree { .. } => {}
+            }
+            Ok(())
+        }
+
+        for (idx, instr) in self.instructions.iter().enumerate() {
+            let CircuitInstr::Ledger { guard, reads, ops } = instr else {
+                continue;
+            };
+            let ctx = format!("circuit `{}` ledger instruction {idx}", self.name);
+
+            let mut read_vars_seen = HashSet::new();
+            let mut all_bound_vars = HashSet::new();
+            let mut expected_popeq_vars = Vec::new();
+            for r in reads {
+                if !read_vars_seen.insert(r.var) {
+                    return Err(format!("{ctx}: duplicate read variable {:?}", r.var));
+                }
+                if !all_bound_vars.insert(r.var) {
+                    return Err(format!("{ctx}: overlapping bound variable {:?}", r.var));
+                }
+                if r.encoded_vars.is_empty() {
+                    expected_popeq_vars.push(r.var);
+                } else {
+                    for &ev in &r.encoded_vars {
+                        if !all_bound_vars.insert(ev) {
+                            return Err(format!(
+                                "{ctx}: duplicate/overlapping encoded var {:?}",
+                                ev
+                            ));
+                        }
+                        expected_popeq_vars.push(ev);
+                    }
+                }
+            }
+
+            check_val_not_in(guard, &all_bound_vars, &ctx)?;
+
+            let mut actual_popeq_vars = Vec::new();
+            for op in ops {
+                match op {
+                    ImpactVmOp::Popeq { results, .. } => {
+                        for val in results {
+                            match val {
+                                CircuitVal::Var(v) => actual_popeq_vars.push(*v),
+                                other => {
+                                    return Err(format!(
+                                        "{ctx}: popeq result must be a plain variable, got {other:?}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    ImpactVmOp::Idx { path, .. } => {
+                        for seg in path {
+                            if let PathSegment::Dynamic { values, .. } = seg {
+                                for v in values {
+                                    check_val_not_in(v, &all_bound_vars, &ctx)?;
+                                }
+                            }
+                        }
+                    }
+                    ImpactVmOp::Push { value, .. } => {
+                        check_state_not_in(value, &all_bound_vars, &ctx)?;
+                    }
+                    ImpactVmOp::Addi { immediate } | ImpactVmOp::Subi { immediate } => {
+                        check_val_not_in(immediate, &all_bound_vars, &ctx)?;
+                    }
+                    _ => {}
+                }
+            }
+
+            if actual_popeq_vars != expected_popeq_vars {
+                return Err(format!(
+                    "{ctx}: popeq results {actual_popeq_vars:?} do not match reads {expected_popeq_vars:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Lowered circuit program containing all exported proof circuits.
@@ -916,14 +1115,106 @@ pub fn lower_to_circuits_unoptimized(program: &Program) -> CircuitProgram {
 }
 
 pub fn lower_to_circuits(program: &Program) -> CircuitProgram {
+    lower_to_circuits_with_options(program, OptOptions::default())
+}
+
+pub fn lower_to_circuits_with_options(program: &Program, opts: OptOptions) -> CircuitProgram {
     let mut lowered = lower_to_circuits_unoptimized(program);
-    optimize_program(&mut lowered);
+    optimize_program_with_options(&mut lowered, opts);
     lowered
+}
+
+fn host_var_count(program: &Program, ty: &Type) -> usize {
+    match program.underlying_type(ty) {
+        Type::Opaque(_) => 1,
+        Type::Vector(len, elem) => (*len as usize) * host_var_count(program, elem),
+        Type::Tuple(elems) => elems.iter().map(|e| host_var_count(program, e)).sum(),
+        Type::Struct(_)
+        | Type::Maybe(_)
+        | Type::Either(_, _)
+        | Type::MerkleTreeDigest
+        | Type::MerkleTreePathEntry
+        | Type::MerkleTreePath(_, _) => program
+            .struct_fields_of(ty)
+            .unwrap_or_default()
+            .iter()
+            .map(|(_, fty)| host_var_count(program, fty))
+            .sum(),
+        _ => 0,
+    }
+}
+
+struct LedgerTxnBuilder {
+    reads: Vec<LedgerRead>,
+    ops: Vec<ImpactVmOp>,
+}
+
+impl LedgerTxnBuilder {
+    fn new() -> Self {
+        Self {
+            reads: Vec::new(),
+            ops: Vec::new(),
+        }
+    }
+
+    fn push_op(&mut self, op: ImpactVmOp) {
+        self.ops.push(op);
+    }
+
+    fn add_read(
+        &mut self,
+        lowerer: &mut CircuitLowerer<'_>,
+        ty: &Type,
+        hint: &str,
+    ) -> (Vec<CircuitVal>, Vec<CircuitVal>) {
+        let wtypes = wire_types(lowerer.program, ty);
+        let mut results = Vec::with_capacity(wtypes.len());
+        let mut enc_lists = Vec::with_capacity(wtypes.len());
+        for &wt in &wtypes {
+            let out = lowerer.fresh_var(hint);
+            results.push(CircuitVal::Var(out));
+            enc_lists.push((out, wt));
+        }
+        let mut popeq_results = Vec::with_capacity(wtypes.len());
+        for (var, wt) in enc_lists {
+            if wt == WireType::Native {
+                self.reads.push(LedgerRead {
+                    var,
+                    val_t: wt,
+                    encoded_vars: Vec::new(),
+                });
+                popeq_results.push(CircuitVal::Var(var));
+            } else {
+                let n = wt.encoded_native_count();
+                let mut enc_vars = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let ev = lowerer.fresh_var("fld");
+                    popeq_results.push(CircuitVal::Var(ev));
+                    enc_vars.push(ev);
+                }
+                self.reads.push(LedgerRead {
+                    var,
+                    val_t: wt,
+                    encoded_vars: enc_vars,
+                });
+            }
+        }
+        (results, popeq_results)
+    }
+}
+
+#[derive(Clone)]
+struct LowerScope {
+    param_wires: Vec<Vec<CircuitVal>>,
+    param_hosts: Vec<Vec<HostVar>>,
+    local_wires: HashMap<LocalId, Vec<CircuitVal>>,
+    local_hosts: HashMap<LocalId, Vec<HostVar>>,
 }
 
 struct CircuitLowerer<'a> {
     program: &'a Program,
     var_names: Vec<String>,
+    next_host_var: u32,
     instructions: Vec<CircuitInstr>,
 }
 
@@ -932,6 +1223,7 @@ impl<'a> CircuitLowerer<'a> {
         Self {
             program,
             var_names: Vec::new(),
+            next_host_var: 0,
             instructions: Vec::new(),
         }
     }
@@ -940,6 +1232,34 @@ impl<'a> CircuitLowerer<'a> {
         let id = self.var_names.len() as u32;
         self.var_names.push(hint.to_owned());
         CircuitVar { id }
+    }
+
+    fn fresh_host_var(&mut self) -> HostVar {
+        let id = self.next_host_var;
+        self.next_host_var += 1;
+        HostVar { id }
+    }
+
+    fn alloc_host_vars(&mut self, ty: &Type) -> Vec<HostVar> {
+        let count = host_var_count(self.program, ty);
+        (0..count).map(|_| self.fresh_host_var()).collect()
+    }
+
+    fn emit_ledger_txn<R>(
+        &mut self,
+        guard: &CircuitVal,
+        f: impl FnOnce(&mut Self, &mut LedgerTxnBuilder) -> R,
+    ) -> R {
+        let mut txn = LedgerTxnBuilder::new();
+        let ret = f(self, &mut txn);
+        if !txn.reads.is_empty() || !txn.ops.is_empty() {
+            self.instructions.push(CircuitInstr::Ledger {
+                guard: guard.clone(),
+                reads: txn.reads,
+                ops: txn.ops,
+            });
+        }
+        ret
     }
 
     fn emit_wire_constraint(&mut self, var: CircuitVar, constraint: WireConstraint) {
@@ -970,6 +1290,7 @@ impl<'a> CircuitLowerer<'a> {
                 });
                 self.instructions.push(CircuitInstr::Assert {
                     cond: CircuitVal::Var(tmp),
+                    message: "value out of range".to_owned(),
                 });
             }
         }
@@ -1201,68 +1522,98 @@ impl<'a> CircuitLowerer<'a> {
 
     fn lower_root_circuit(mut self, circuit: &Circuit) -> ProofCircuit {
         let mut inputs = Vec::new();
-        let mut param_vals: Vec<Vec<CircuitVal>> = Vec::with_capacity(circuit.params.len());
+        let mut params_meta = Vec::with_capacity(circuit.params.len());
+        let mut param_wires: Vec<Vec<CircuitVal>> = Vec::with_capacity(circuit.params.len());
+        let mut param_hosts: Vec<Vec<HostVar>> = Vec::with_capacity(circuit.params.len());
         let mut input_constraints: Vec<(CircuitVar, WireConstraint)> = Vec::new();
         for p in &circuit.params {
             let wtypes = wire_types(self.program, &p.ty);
             let constraints = wire_constraints(self.program, &p.ty);
             let mut wires = Vec::with_capacity(constraints.len());
+            let mut wire_vars = Vec::with_capacity(constraints.len());
             for (wt, c) in wtypes.into_iter().zip(constraints) {
                 let var = self.fresh_var(&p.name);
                 inputs.push((var, wt));
                 input_constraints.push((var, c));
                 wires.push(CircuitVal::Var(var));
+                wire_vars.push(var);
             }
-            param_vals.push(wires);
+            let host_vars = self.alloc_host_vars(&p.ty);
+            params_meta.push(CircuitParam {
+                param_id: p.id,
+                name: p.name.clone(),
+                ty: p.ty.clone(),
+                wires: wire_vars,
+                host_vars: host_vars.clone(),
+            });
+            param_wires.push(wires);
+            param_hosts.push(host_vars);
         }
         for (var, c) in input_constraints {
             self.emit_wire_constraint(var, c);
         }
 
-        let ret_vals = self.lower_circuit_body(circuit, &param_vals, &CircuitVal::TRUE);
+        let (ret_vals, ret_host_vars) =
+            self.lower_circuit_body_full(circuit, &param_wires, &param_hosts, &CircuitVal::TRUE);
         let output_types = wire_types(self.program, &circuit.ret_type);
         if !output_types.is_empty() {
             self.instructions
                 .push(CircuitInstr::Output { vals: ret_vals });
         }
 
-        ProofCircuit {
+        let proof_circuit = ProofCircuit {
             name: circuit.name.clone(),
             var_names: self.var_names,
+            params: params_meta,
+            ret_type: circuit.ret_type.clone(),
+            ret_host_vars,
             inputs,
             output_types,
+            opt_level: OptLevel::None,
+            ledger_optimized: false,
             instructions: self.instructions,
-        }
+        };
+        debug_assert!(
+            proof_circuit.check_ledger_invariants().is_ok(),
+            "ledger invariant failed after lowering: {:?}",
+            proof_circuit.check_ledger_invariants()
+        );
+        proof_circuit
     }
 
-    fn lower_circuit_body(
+    fn lower_circuit_body_full(
         &mut self,
         circuit: &Circuit,
-        param_vals: &[Vec<CircuitVal>],
+        param_wires: &[Vec<CircuitVal>],
+        param_hosts: &[Vec<HostVar>],
         guard: &CircuitVal,
-    ) -> Vec<CircuitVal> {
-        let mut locals: HashMap<LocalId, Vec<CircuitVal>> = HashMap::new();
-        self.lower_stmts(&circuit.body, param_vals, &mut locals, guard)
+    ) -> (Vec<CircuitVal>, Vec<HostVar>) {
+        let mut scope = LowerScope {
+            param_wires: param_wires.to_vec(),
+            param_hosts: param_hosts.to_vec(),
+            local_wires: HashMap::new(),
+            local_hosts: HashMap::new(),
+        };
+        self.lower_stmts(&circuit.body, &mut scope, guard)
             .unwrap_or_default()
     }
 
     fn lower_stmts(
         &mut self,
         stmts: &[Stmt],
-        param_vals: &[Vec<CircuitVal>],
-        locals: &mut HashMap<LocalId, Vec<CircuitVal>>,
+        scope: &mut LowerScope,
         guard: &CircuitVal,
-    ) -> Option<Vec<CircuitVal>> {
-        let mut ret_vals: Option<Vec<CircuitVal>> = None;
+    ) -> Option<(Vec<CircuitVal>, Vec<HostVar>)> {
+        let mut ret_vals: Option<(Vec<CircuitVal>, Vec<HostVar>)> = None;
 
         for stmt in stmts {
             match stmt {
                 Stmt::Const {
                     local, name, init, ..
                 } => {
-                    let vals =
-                        self.lower_expr_with_hint(init, param_vals, locals, guard, Some(name));
-                    locals.insert(*local, vals);
+                    let (vals, hosts) = self.lower_expr_typed(init, scope, guard, Some(name));
+                    scope.local_wires.insert(*local, vals);
+                    scope.local_hosts.insert(*local, hosts);
                 }
                 Stmt::If {
                     cond,
@@ -1271,7 +1622,7 @@ impl<'a> CircuitLowerer<'a> {
                     ..
                 } => {
                     let cond_val = self
-                        .lower_expr(cond, param_vals, locals, guard)
+                        .lower_expr(cond, scope, guard)
                         .into_iter()
                         .next()
                         .unwrap_or(CircuitVal::FALSE);
@@ -1287,16 +1638,15 @@ impl<'a> CircuitLowerer<'a> {
                         guard.clone()
                     };
 
-                    let mut then_locals = locals.clone();
-                    let then_ret =
-                        self.lower_stmts(then_branch, param_vals, &mut then_locals, &then_guard);
-                    let mut else_locals = locals.clone();
-                    let else_ret =
-                        self.lower_stmts(else_branch, param_vals, &mut else_locals, &else_guard);
+                    let mut then_scope = scope.clone();
+                    let then_ret = self.lower_stmts(then_branch, &mut then_scope, &then_guard);
+                    let mut else_scope = scope.clone();
+                    let else_ret = self.lower_stmts(else_branch, &mut else_scope, &else_guard);
 
                     match (then_ret, else_ret) {
-                        (Some(t), Some(e)) => {
-                            ret_vals = Some(self.select_wires(&cond_val, t, e));
+                        (Some((t, th)), Some((e, eh))) => {
+                            let merged_h = if th.is_empty() { eh } else { th };
+                            ret_vals = Some((self.select_wires(&cond_val, t, e), merged_h));
                         }
                         (Some(t), None) => ret_vals = Some(t),
                         (None, Some(e)) => ret_vals = Some(e),
@@ -1311,10 +1661,12 @@ impl<'a> CircuitLowerer<'a> {
                     ..
                 } => {
                     for i in *start..*end {
-                        let mut iter_locals = locals.clone();
-                        iter_locals.insert(*local, vec![CircuitVal::Imm(i as i128)]);
-                        if let Some(r) = self.lower_stmts(body, param_vals, &mut iter_locals, guard)
-                        {
+                        let mut iter_scope = scope.clone();
+                        iter_scope
+                            .local_wires
+                            .insert(*local, vec![CircuitVal::Imm(i as i128)]);
+                        iter_scope.local_hosts.insert(*local, Vec::new());
+                        if let Some(r) = self.lower_stmts(body, &mut iter_scope, guard) {
                             ret_vals = Some(r);
                         }
                     }
@@ -1322,18 +1674,23 @@ impl<'a> CircuitLowerer<'a> {
                 Stmt::ForEach {
                     local, iter, body, ..
                 } => {
-                    let iter_vals = self.lower_expr(iter, param_vals, locals, guard);
+                    let (iter_vals, iter_hosts) = self.lower_expr_typed(iter, scope, guard, None);
                     match self.program.underlying_type(&iter.ty).clone() {
                         Type::Vector(len, elem_ty) => {
                             let elem_width = wire_count(self.program, &elem_ty);
+                            let elem_hwidth = host_var_count(self.program, &elem_ty);
                             for i in 0..(len as usize) {
-                                let mut iter_locals = locals.clone();
+                                let mut iter_scope = scope.clone();
                                 let slice =
                                     iter_vals[i * elem_width..(i + 1) * elem_width].to_vec();
-                                iter_locals.insert(*local, slice);
-                                if let Some(r) =
-                                    self.lower_stmts(body, param_vals, &mut iter_locals, guard)
-                                {
+                                let hslice = if elem_hwidth > 0 {
+                                    iter_hosts[i * elem_hwidth..(i + 1) * elem_hwidth].to_vec()
+                                } else {
+                                    Vec::new()
+                                };
+                                iter_scope.local_wires.insert(*local, slice);
+                                iter_scope.local_hosts.insert(*local, hslice);
+                                if let Some(r) = self.lower_stmts(body, &mut iter_scope, guard) {
                                     ret_vals = Some(r);
                                 }
                             }
@@ -1341,26 +1698,32 @@ impl<'a> CircuitLowerer<'a> {
                         Type::Bytes(len) => {
                             let byte_wires = self.unpack_bytes_wires(&iter_vals, len);
                             for bw in byte_wires {
-                                let mut iter_locals = locals.clone();
-                                iter_locals.insert(*local, vec![bw]);
-                                if let Some(r) =
-                                    self.lower_stmts(body, param_vals, &mut iter_locals, guard)
-                                {
+                                let mut iter_scope = scope.clone();
+                                iter_scope.local_wires.insert(*local, vec![bw]);
+                                iter_scope.local_hosts.insert(*local, Vec::new());
+                                if let Some(r) = self.lower_stmts(body, &mut iter_scope, guard) {
                                     ret_vals = Some(r);
                                 }
                             }
                         }
                         Type::Tuple(elems) if !elems.is_empty() => {
                             let mut offset = 0usize;
+                            let mut hoffset = 0usize;
                             for elem_ty in &elems {
                                 let w = wire_count(self.program, elem_ty);
-                                let mut iter_locals = locals.clone();
+                                let hw = host_var_count(self.program, elem_ty);
+                                let mut iter_scope = scope.clone();
                                 let slice = iter_vals[offset..offset + w].to_vec();
+                                let hslice = if hw > 0 && hoffset + hw <= iter_hosts.len() {
+                                    iter_hosts[hoffset..hoffset + hw].to_vec()
+                                } else {
+                                    Vec::new()
+                                };
                                 offset += w;
-                                iter_locals.insert(*local, slice);
-                                if let Some(r) =
-                                    self.lower_stmts(body, param_vals, &mut iter_locals, guard)
-                                {
+                                hoffset += hw;
+                                iter_scope.local_wires.insert(*local, slice);
+                                iter_scope.local_hosts.insert(*local, hslice);
+                                if let Some(r) = self.lower_stmts(body, &mut iter_scope, guard) {
                                     ret_vals = Some(r);
                                 }
                             }
@@ -1369,13 +1732,13 @@ impl<'a> CircuitLowerer<'a> {
                     }
                 }
                 Stmt::Expr(expr) => {
-                    let _ = self.lower_expr(expr, param_vals, locals, guard);
+                    let _ = self.lower_expr(expr, scope, guard);
                 }
                 Stmt::Return { value, .. } => {
                     ret_vals = Some(
                         value
                             .as_ref()
-                            .map(|e| self.lower_expr(e, param_vals, locals, guard))
+                            .map(|e| self.lower_expr_typed(e, scope, guard, None))
                             .unwrap_or_default(),
                     );
                 }
@@ -1402,73 +1765,98 @@ impl<'a> CircuitLowerer<'a> {
     fn lower_expr(
         &mut self,
         expr: &Expr,
-        param_vals: &[Vec<CircuitVal>],
-        locals: &HashMap<LocalId, Vec<CircuitVal>>,
+        scope: &LowerScope,
         guard: &CircuitVal,
     ) -> Vec<CircuitVal> {
-        self.lower_expr_with_hint(expr, param_vals, locals, guard, None)
+        self.lower_expr_typed(expr, scope, guard, None).0
     }
 
-    fn lower_expr_with_hint(
+    fn lower_expr_typed(
         &mut self,
         expr: &Expr,
-        param_vals: &[Vec<CircuitVal>],
-        locals: &HashMap<LocalId, Vec<CircuitVal>>,
+        scope: &LowerScope,
         guard: &CircuitVal,
         hint: Option<&str>,
-    ) -> Vec<CircuitVal> {
+    ) -> (Vec<CircuitVal>, Vec<HostVar>) {
         match &expr.kind {
-            ExprKind::IntLit(v) => vec![CircuitVal::Imm(*v as i128)],
-            ExprKind::BoolLit(b) => vec![CircuitVal::Imm(i128::from(*b))],
-            ExprKind::BytesLit(bytes) => bytes_to_wires(bytes),
-            ExprKind::Default(ty) => self.lower_default(ty),
-            ExprKind::DefaultAdt(_) => Vec::new(),
+            ExprKind::IntLit(v) => (vec![CircuitVal::Imm(*v as i128)], Vec::new()),
+            ExprKind::BoolLit(b) => (vec![CircuitVal::Imm(i128::from(*b))], Vec::new()),
+            ExprKind::BytesLit(bytes) => (bytes_to_wires(bytes), Vec::new()),
+            ExprKind::Default(ty) => (self.lower_default(ty), self.alloc_host_vars(ty)),
+            ExprKind::DefaultAdt(_) => (Vec::new(), Vec::new()),
             ExprKind::EnumVariant { variant_idx, .. } => {
-                vec![CircuitVal::Imm(*variant_idx as i128)]
+                (vec![CircuitVal::Imm(*variant_idx as i128)], Vec::new())
             }
-            ExprKind::ParamRef(pid) => param_vals[pid.0 as usize].clone(),
-            ExprKind::LocalRef(lid) => locals.get(lid).cloned().unwrap_or_default(),
+            ExprKind::ParamRef(pid) => (
+                scope.param_wires[pid.0 as usize].clone(),
+                scope.param_hosts[pid.0 as usize].clone(),
+            ),
+            ExprKind::LocalRef(lid) => (
+                scope.local_wires.get(lid).cloned().unwrap_or_default(),
+                scope.local_hosts.get(lid).cloned().unwrap_or_default(),
+            ),
             ExprKind::Tuple(elems) | ExprKind::Vector(elems) => {
                 let mut out = Vec::new();
+                let mut hout = Vec::new();
                 for e in elems {
-                    out.extend(self.lower_expr(e, param_vals, locals, guard));
+                    let (ws, hs) = self.lower_expr_typed(e, scope, guard, None);
+                    out.extend(ws);
+                    hout.extend(hs);
                 }
-                out
+                (out, hout)
             }
             ExprKind::StructLit { fields } => {
                 let mut out = Vec::new();
+                let mut hout = Vec::new();
                 for (_, e) in fields {
-                    out.extend(self.lower_expr(e, param_vals, locals, guard));
+                    let (ws, hs) = self.lower_expr_typed(e, scope, guard, None);
+                    out.extend(ws);
+                    hout.extend(hs);
                 }
-                out
+                (out, hout)
             }
             ExprKind::FieldAccess { base, field } => {
-                let base_vals = self.lower_expr(base, param_vals, locals, guard);
+                let (base_vals, base_hosts) = self.lower_expr_typed(base, scope, guard, None);
                 let fields = self
                     .program
                     .struct_fields_of(&base.ty)
                     .expect("sema validated FieldAccess on struct type");
                 let mut offset = 0usize;
+                let mut hoffset = 0usize;
                 for (fname, fty) in fields {
                     let width = wire_count(self.program, &fty);
+                    let hwidth = host_var_count(self.program, &fty);
                     if fname == *field {
-                        return base_vals[offset..offset + width].to_vec();
+                        let hs = if hwidth > 0 && hoffset + hwidth <= base_hosts.len() {
+                            base_hosts[hoffset..hoffset + hwidth].to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        return (base_vals[offset..offset + width].to_vec(), hs);
                     }
                     offset += width;
+                    hoffset += hwidth;
                 }
                 unreachable!("sema validated struct field `{field}`")
             }
             ExprKind::Index { base, index } => {
-                let base_vals = self.lower_expr(base, param_vals, locals, guard);
+                let (base_vals, base_hosts) = self.lower_expr_typed(base, scope, guard, None);
                 match self.program.underlying_type(&base.ty) {
                     Type::Vector(len, elem_ty) => {
                         let elem_width = wire_count(self.program, elem_ty);
+                        let elem_hwidth = host_var_count(self.program, elem_ty);
                         if let Some(k) = eval_const_u128(index) {
                             let off = (k as usize) * elem_width;
-                            return base_vals[off..off + elem_width].to_vec();
+                            let hoff = (k as usize) * elem_hwidth;
+                            let hs = if elem_hwidth > 0 && hoff + elem_hwidth <= base_hosts.len() {
+                                base_hosts[hoff..hoff + elem_hwidth].to_vec()
+                            } else {
+                                Vec::new()
+                            };
+                            return (base_vals[off..off + elem_width].to_vec(), hs);
                         }
                         let idx_val = self
-                            .lower_expr(index, param_vals, locals, guard)
+                            .lower_expr(index, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1484,24 +1872,32 @@ impl<'a> CircuitLowerer<'a> {
                                 base_vals[i * elem_width..(i + 1) * elem_width].to_vec();
                             acc = self.select_wires(&CircuitVal::Var(eq), elem_slice, acc);
                         }
-                        acc
+                        (acc, Vec::new())
                     }
                     Type::Tuple(elems) => {
                         if let Some(k) = eval_const_u128(index) {
                             let k = k as usize;
                             let mut offset = 0usize;
+                            let mut hoffset = 0usize;
                             for (i, ety) in elems.iter().enumerate() {
                                 let w = wire_count(self.program, ety);
+                                let hw = host_var_count(self.program, ety);
                                 if i == k {
-                                    return base_vals[offset..offset + w].to_vec();
+                                    let hs = if hw > 0 && hoffset + hw <= base_hosts.len() {
+                                        base_hosts[hoffset..hoffset + hw].to_vec()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    return (base_vals[offset..offset + w].to_vec(), hs);
                                 }
                                 offset += w;
+                                hoffset += hw;
                             }
                             unreachable!("sema validated tuple index")
                         }
                         let elem_width = wire_count(self.program, &elems[0]);
                         let idx_val = self
-                            .lower_expr(index, param_vals, locals, guard)
+                            .lower_expr(index, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1517,15 +1913,15 @@ impl<'a> CircuitLowerer<'a> {
                                 base_vals[i * elem_width..(i + 1) * elem_width].to_vec();
                             acc = self.select_wires(&CircuitVal::Var(eq), elem_slice, acc);
                         }
-                        acc
+                        (acc, Vec::new())
                     }
                     Type::Bytes(len) => {
                         let byte_wires = self.unpack_bytes_wires(&base_vals, *len);
                         if let Some(k) = eval_const_u128(index) {
-                            return vec![byte_wires[k as usize].clone()];
+                            return (vec![byte_wires[k as usize].clone()], Vec::new());
                         }
                         let idx_val = self
-                            .lower_expr(index, param_vals, locals, guard)
+                            .lower_expr(index, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1539,38 +1935,53 @@ impl<'a> CircuitLowerer<'a> {
                             });
                             acc = self.select_wires(&CircuitVal::Var(eq), vec![bw], acc);
                         }
-                        acc
+                        (acc, Vec::new())
                     }
                     _ => unreachable!("sema validated Index on Vector, Bytes, or Tuple"),
                 }
             }
             ExprKind::Slice { base, start, len } => {
-                let base_vals = self.lower_expr(base, param_vals, locals, guard);
+                let (base_vals, base_hosts) = self.lower_expr_typed(base, scope, guard, None);
                 match self.program.underlying_type(&base.ty) {
                     Type::Vector(_, elem_ty) => {
                         let elem_width = wire_count(self.program, elem_ty);
+                        let elem_hwidth = host_var_count(self.program, elem_ty);
                         let off = (*start as usize) * elem_width;
                         let width = (*len as usize) * elem_width;
-                        base_vals[off..off + width].to_vec()
+                        let hoff = (*start as usize) * elem_hwidth;
+                        let hwidth = (*len as usize) * elem_hwidth;
+                        let hs = if hwidth > 0 && hoff + hwidth <= base_hosts.len() {
+                            base_hosts[hoff..hoff + hwidth].to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        (base_vals[off..off + width].to_vec(), hs)
                     }
                     Type::Tuple(elems) => {
                         let mut offset = 0usize;
+                        let mut hoffset = 0usize;
                         let mut out = Vec::new();
+                        let mut hout = Vec::new();
                         for (i, ety) in elems.iter().enumerate() {
                             let w = wire_count(self.program, ety);
+                            let hw = host_var_count(self.program, ety);
                             if i >= (*start as usize) && i < ((*start + *len) as usize) {
                                 out.extend_from_slice(&base_vals[offset..offset + w]);
+                                if hw > 0 && hoffset + hw <= base_hosts.len() {
+                                    hout.extend_from_slice(&base_hosts[hoffset..hoffset + hw]);
+                                }
                             }
                             offset += w;
+                            hoffset += hw;
                         }
-                        out
+                        (out, hout)
                     }
                     Type::Bytes(blen) => {
                         if *len == 0 {
-                            return Vec::new();
+                            return (Vec::new(), Vec::new());
                         }
                         if *start == 0 && *len == *blen {
-                            return base_vals;
+                            return (base_vals, Vec::new());
                         }
                         if *blen <= FIELD_BYTES && *start + *len <= FIELD_BYTES {
                             // Extract bytes `[start .. start + len]` within the single 31-byte chunk
@@ -1598,7 +2009,7 @@ impl<'a> CircuitLowerer<'a> {
                                 });
                                 wire = CircuitVal::Var(rem);
                             }
-                            vec![wire]
+                            (vec![wire], Vec::new())
                         } else {
                             // General multi-chunk `Bytes` slice using ZKIR v3.1 `Slice`.
                             let mut rev_in = base_vals;
@@ -1626,25 +2037,27 @@ impl<'a> CircuitLowerer<'a> {
                                 outputs: out_vars.clone(),
                             });
                             out_vars.reverse();
-                            out_vars.into_iter().map(CircuitVal::Var).collect()
+                            (
+                                out_vars.into_iter().map(CircuitVal::Var).collect(),
+                                Vec::new(),
+                            )
                         }
                     }
                     _ => unreachable!("sema validated Slice target"),
                 }
             }
             ExprKind::MaybeSome(inner) => {
+                let (inner_vals, inner_hosts) = self.lower_expr_typed(inner, scope, guard, None);
                 let mut out = vec![CircuitVal::TRUE];
-                out.extend(self.lower_expr(inner, param_vals, locals, guard));
-                out
+                out.extend(inner_vals);
+                (out, inner_hosts)
             }
             ExprKind::MaybeNone(inner_ty) => {
                 let mut out = vec![CircuitVal::FALSE];
                 out.extend(self.lower_default(inner_ty));
-                out
+                (out, self.alloc_host_vars(inner_ty))
             }
-            ExprKind::Disclose(inner) => {
-                self.lower_expr_with_hint(inner, param_vals, locals, guard, hint)
-            }
+            ExprKind::Disclose(inner) => self.lower_expr_typed(inner, scope, guard, hint),
             ExprKind::Cast {
                 expr: inner,
                 target,
@@ -1653,16 +2066,16 @@ impl<'a> CircuitLowerer<'a> {
                 let dst_u = self.program.underlying_type(target).clone();
                 match (&src_u, &dst_u) {
                     (Type::Bytes(n), Type::Vector(_, _) | Type::Tuple(_)) => {
-                        let wires = self.lower_expr(inner, param_vals, locals, guard);
-                        self.unpack_bytes_wires(&wires, *n)
+                        let wires = self.lower_expr(inner, scope, guard);
+                        (self.unpack_bytes_wires(&wires, *n), Vec::new())
                     }
                     (Type::Vector(_, _) | Type::Tuple(_), Type::Bytes(_)) => {
-                        let byte_vals = self.lower_expr(inner, param_vals, locals, guard);
-                        self.pack_bytes_wires(&byte_vals)
+                        let byte_vals = self.lower_expr(inner, scope, guard);
+                        (self.pack_bytes_wires(&byte_vals), Vec::new())
                     }
                     (Type::Field | Type::Uint(_), Type::Boolean) => {
                         let val = self
-                            .lower_expr(inner, param_vals, locals, guard)
+                            .lower_expr(inner, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1679,16 +2092,16 @@ impl<'a> CircuitLowerer<'a> {
                             b: CircuitVal::Imm(1),
                             output: out,
                         });
-                        vec![CircuitVal::Var(out)]
+                        (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (Type::Uint(_), Type::Bytes(n)) => {
                         let val = self
-                            .lower_expr(inner, param_vals, locals, guard)
+                            .lower_expr(inner, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
                         if *n == 0 {
-                            Vec::new()
+                            (Vec::new(), Vec::new())
                         } else if *n <= FIELD_BYTES {
                             let out = self.fresh_var(hint.unwrap_or("t"));
                             self.instructions
@@ -1697,7 +2110,7 @@ impl<'a> CircuitLowerer<'a> {
                                 val: CircuitVal::Var(out),
                                 bits: *n * 8,
                             });
-                            vec![CircuitVal::Var(out)]
+                            (vec![CircuitVal::Var(out)], Vec::new())
                         } else {
                             let total_wires = (*n as usize).div_ceil(FIELD_BYTES as usize);
                             let hi = self.fresh_var("hi");
@@ -1711,11 +2124,11 @@ impl<'a> CircuitLowerer<'a> {
                             let mut out = vec![CircuitVal::Imm(0); total_wires];
                             out[total_wires - 2] = CircuitVal::Var(hi);
                             out[total_wires - 1] = CircuitVal::Var(lo);
-                            out
+                            (out, Vec::new())
                         }
                     }
                     (Type::Bytes(n), Type::Uint(bits)) => {
-                        let wires = self.lower_expr(inner, param_vals, locals, guard);
+                        let wires = self.lower_expr(inner, scope, guard);
                         let val = if *n == 0 {
                             CircuitVal::Imm(0)
                         } else {
@@ -1728,14 +2141,14 @@ impl<'a> CircuitLowerer<'a> {
                             val: CircuitVal::Var(out),
                             bits: *bits,
                         });
-                        vec![CircuitVal::Var(out)]
+                        (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (
                         Type::Field | Type::Uint(_) | Type::Boolean | Type::Enum(_),
                         Type::CurveField(CurveFieldKind::JubjubScalar),
                     ) => {
                         let val = self
-                            .lower_expr(inner, param_vals, locals, guard)
+                            .lower_expr(inner, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1745,14 +2158,14 @@ impl<'a> CircuitLowerer<'a> {
                                 native: val,
                                 output: out,
                             });
-                        vec![CircuitVal::Var(out)]
+                        (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (
                         Type::CurveField(CurveFieldKind::JubjubScalar),
                         Type::Field | Type::Uint(_),
                     ) => {
                         let val = self
-                            .lower_expr(inner, param_vals, locals, guard)
+                            .lower_expr(inner, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1767,11 +2180,11 @@ impl<'a> CircuitLowerer<'a> {
                                 bits,
                             });
                         }
-                        vec![CircuitVal::Var(out)]
+                        (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (Type::Field, Type::Uint(bits)) => {
                         let val = self
-                            .lower_expr(inner, param_vals, locals, guard)
+                            .lower_expr(inner, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1782,16 +2195,16 @@ impl<'a> CircuitLowerer<'a> {
                             val: CircuitVal::Var(out),
                             bits: *bits,
                         });
-                        vec![CircuitVal::Var(out)]
+                        (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (Type::Field, Type::Bytes(n)) => {
                         let val = self
-                            .lower_expr(inner, param_vals, locals, guard)
+                            .lower_expr(inner, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
                         if *n == 0 {
-                            Vec::new()
+                            (Vec::new(), Vec::new())
                         } else if *n <= FIELD_BYTES {
                             let out = self.fresh_var(hint.unwrap_or("t"));
                             self.instructions
@@ -1800,7 +2213,7 @@ impl<'a> CircuitLowerer<'a> {
                                 val: CircuitVal::Var(out),
                                 bits: *n * 8,
                             });
-                            vec![CircuitVal::Var(out)]
+                            (vec![CircuitVal::Var(out)], Vec::new())
                         } else {
                             let hi = self.fresh_var("hi");
                             let lo = self.fresh_var("lo");
@@ -1810,12 +2223,12 @@ impl<'a> CircuitLowerer<'a> {
                                 quotient: hi,
                                 remainder: lo,
                             });
-                            vec![CircuitVal::Var(hi), CircuitVal::Var(lo)]
+                            (vec![CircuitVal::Var(hi), CircuitVal::Var(lo)], Vec::new())
                         }
                     }
                     (Type::CurveField(_), Type::Bytes(32)) => {
                         let val = self
-                            .lower_expr(inner, param_vals, locals, guard)
+                            .lower_expr(inner, scope, guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
@@ -1830,10 +2243,10 @@ impl<'a> CircuitLowerer<'a> {
                             bytes: tmp,
                             outputs: vec![lo, hi],
                         });
-                        vec![CircuitVal::Var(hi), CircuitVal::Var(lo)]
+                        (vec![CircuitVal::Var(hi), CircuitVal::Var(lo)], Vec::new())
                     }
                     (Type::Bytes(n), Type::CurveField(field)) => {
-                        let mut wires = self.lower_expr(inner, param_vals, locals, guard);
+                        let mut wires = self.lower_expr(inner, scope, guard);
                         wires.reverse();
                         let tmp = self.fresh_var("bytes");
                         self.instructions.push(CircuitInstr::BytesFromNatives {
@@ -1847,28 +2260,28 @@ impl<'a> CircuitLowerer<'a> {
                             val_t: WireType::from_field(*field),
                             output: out,
                         });
-                        vec![CircuitVal::Var(out)]
+                        (vec![CircuitVal::Var(out)], Vec::new())
                     }
-                    _ => self.lower_expr_with_hint(inner, param_vals, locals, guard, hint),
+                    _ => self.lower_expr_typed(inner, scope, guard, hint),
                 }
             }
             ExprKind::BytesPack(elems) => {
                 let mut byte_vals = Vec::with_capacity(elems.len());
                 for e in elems {
-                    let vals = self.lower_expr(e, param_vals, locals, guard);
+                    let vals = self.lower_expr(e, scope, guard);
                     byte_vals.push(vals.into_iter().next().unwrap_or(CircuitVal::Imm(0)));
                 }
-                self.pack_bytes_wires(&byte_vals)
+                (self.pack_bytes_wires(&byte_vals), Vec::new())
             }
             ExprKind::Block { stmts, tail } => {
-                let mut block_locals = locals.clone();
-                let _ = self.lower_stmts(stmts, param_vals, &mut block_locals, guard);
-                self.lower_expr_with_hint(tail, param_vals, &block_locals, guard, hint)
+                let mut block_scope = scope.clone();
+                let _ = self.lower_stmts(stmts, &mut block_scope, guard);
+                self.lower_expr_typed(tail, &block_scope, guard, hint)
             }
             ExprKind::Unary { op, operand } => {
-                let vals = self.lower_expr(operand, param_vals, locals, guard);
+                let vals = self.lower_expr(operand, scope, guard);
                 let val = vals.into_iter().next().unwrap_or(CircuitVal::FALSE);
-                match op {
+                let out_w = match op {
                     UnaryOp::Not => vec![self.emit_not(&val)],
                     UnaryOp::Neg => {
                         let out = self.fresh_var("t");
@@ -1878,19 +2291,20 @@ impl<'a> CircuitLowerer<'a> {
                         });
                         vec![CircuitVal::Var(out)]
                     }
-                }
+                };
+                (out_w, Vec::new())
             }
             ExprKind::Binary { op, lhs, rhs } => {
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     let av = self
-                        .lower_expr(lhs, param_vals, locals, guard)
+                        .lower_expr(lhs, scope, guard)
                         .into_iter()
                         .next()
                         .unwrap_or(CircuitVal::FALSE);
                     if *op == BinaryOp::And {
                         let rhs_guard = self.combine_guard(guard, &av);
                         let bv = self
-                            .lower_expr(rhs, param_vals, locals, &rhs_guard)
+                            .lower_expr(rhs, scope, &rhs_guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::FALSE);
@@ -1901,12 +2315,12 @@ impl<'a> CircuitLowerer<'a> {
                             b: CircuitVal::FALSE,
                             output: out,
                         });
-                        return vec![CircuitVal::Var(out)];
+                        return (vec![CircuitVal::Var(out)], Vec::new());
                     } else {
                         let not_a = self.emit_not(&av);
                         let rhs_guard = self.combine_guard(guard, &not_a);
                         let bv = self
-                            .lower_expr(rhs, param_vals, locals, &rhs_guard)
+                            .lower_expr(rhs, scope, &rhs_guard)
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::FALSE);
@@ -1917,12 +2331,12 @@ impl<'a> CircuitLowerer<'a> {
                             b: bv,
                             output: out,
                         });
-                        return vec![CircuitVal::Var(out)];
+                        return (vec![CircuitVal::Var(out)], Vec::new());
                     }
                 }
-                let lvals = self.lower_expr(lhs, param_vals, locals, guard);
-                let rvals = self.lower_expr(rhs, param_vals, locals, guard);
-                match op {
+                let lvals = self.lower_expr(lhs, scope, guard);
+                let rvals = self.lower_expr(rhs, scope, guard);
+                let out_w = match op {
                     BinaryOp::Eq | BinaryOp::Neq => {
                         debug_assert_eq!(lvals.len(), rvals.len());
                         let mut eq_vars = Vec::with_capacity(lvals.len());
@@ -2011,7 +2425,8 @@ impl<'a> CircuitLowerer<'a> {
                         vec![res]
                     }
                     BinaryOp::And | BinaryOp::Or => unreachable!(),
-                }
+                };
+                (out_w, Vec::new())
             }
             ExprKind::Ternary {
                 cond,
@@ -2019,7 +2434,7 @@ impl<'a> CircuitLowerer<'a> {
                 else_branch,
             } => {
                 let cond_val = self
-                    .lower_expr(cond, param_vals, locals, guard)
+                    .lower_expr(cond, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::FALSE);
@@ -2028,7 +2443,8 @@ impl<'a> CircuitLowerer<'a> {
                 } else {
                     guard.clone()
                 };
-                let then_vals = self.lower_expr(then_branch, param_vals, locals, &then_guard);
+                let (then_vals, then_hosts) =
+                    self.lower_expr_typed(then_branch, scope, &then_guard, None);
 
                 let else_guard = if expr_has_effects(else_branch, self.program) {
                     let not_cond = self.emit_not(&cond_val);
@@ -2036,19 +2452,27 @@ impl<'a> CircuitLowerer<'a> {
                 } else {
                     guard.clone()
                 };
-                let else_vals = self.lower_expr(else_branch, param_vals, locals, &else_guard);
+                let (else_vals, else_hosts) =
+                    self.lower_expr_typed(else_branch, scope, &else_guard, None);
 
-                self.select_wires(&cond_val, then_vals, else_vals)
+                let hs = if then_hosts.is_empty() {
+                    else_hosts
+                } else {
+                    then_hosts
+                };
+                (self.select_wires(&cond_val, then_vals, else_vals), hs)
             }
-            ExprKind::Assert { cond, .. } => {
+            ExprKind::Assert { cond, message } => {
                 let cond_val = self
-                    .lower_expr(cond, param_vals, locals, guard)
+                    .lower_expr(cond, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::FALSE);
                 if guard.is_const_true() {
-                    self.instructions
-                        .push(CircuitInstr::Assert { cond: cond_val });
+                    self.instructions.push(CircuitInstr::Assert {
+                        cond: cond_val,
+                        message: message.clone(),
+                    });
                 } else {
                     let guarded = self.fresh_var("t");
                     self.instructions.push(CircuitInstr::CondSelect {
@@ -2059,70 +2483,98 @@ impl<'a> CircuitLowerer<'a> {
                     });
                     self.instructions.push(CircuitInstr::Assert {
                         cond: CircuitVal::Var(guarded),
+                        message: message.clone(),
                     });
                 }
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
             ExprKind::WitnessCall { witness, args } => {
+                let mut typed_args = Vec::with_capacity(args.len());
                 for a in args {
-                    let _ = self.lower_expr(a, param_vals, locals, guard);
+                    let (wires, host_vars) = self.lower_expr_typed(a, scope, guard, None);
+                    typed_args.push(TypedVal {
+                        ty: a.ty.clone(),
+                        wires,
+                        host_vars,
+                    });
                 }
                 let w = self.program.witness(*witness);
                 let var_hint = hint.unwrap_or("t");
-                let pi_guard = if guard.is_const_true() {
-                    None
-                } else {
-                    Some(guard.clone())
-                };
                 let wtypes = wire_types(self.program, &w.ret_type);
                 let constraints = wire_constraints(self.program, &w.ret_type);
-                let mut out = Vec::with_capacity(constraints.len());
+                let mut outs = Vec::with_capacity(constraints.len());
+                let mut ret_wires = Vec::with_capacity(constraints.len());
                 for (wt, c) in wtypes.into_iter().zip(constraints) {
                     let v = self.fresh_var(var_hint);
-                    self.instructions.push(CircuitInstr::PrivateInput {
-                        guard: pi_guard.clone(),
+                    outs.push(WitnessOut {
+                        var: v,
                         val_t: wt,
-                        output: v,
+                        constraint: c,
                     });
-                    self.emit_wire_constraint(v, c);
-                    out.push(CircuitVal::Var(v));
+                    ret_wires.push(CircuitVal::Var(v));
                 }
-                out
+                let host_outs = self.alloc_host_vars(&w.ret_type);
+                self.instructions.push(CircuitInstr::Witness {
+                    guard: guard.clone(),
+                    target: WitnessTarget::User(*witness),
+                    args: typed_args,
+                    ret_type: w.ret_type.clone(),
+                    outs,
+                    host_outs: host_outs.clone(),
+                });
+                (ret_wires, host_outs)
             }
             ExprKind::NativeWitness { kind, args } => {
+                let mut typed_args = Vec::with_capacity(args.len());
                 for a in args {
-                    let _ = self.lower_expr(a, param_vals, locals, guard);
+                    let (wires, host_vars) = self.lower_expr_typed(a, scope, guard, None);
+                    typed_args.push(TypedVal {
+                        ty: a.ty.clone(),
+                        wires,
+                        host_vars,
+                    });
                 }
                 match kind {
                     NativeWitnessKind::OwnPublicKey => {
                         let var_hint = hint.unwrap_or("pk");
-                        let pi_guard = if guard.is_const_true() {
-                            None
-                        } else {
-                            Some(guard.clone())
-                        };
                         let wtypes = wire_types(self.program, &expr.ty);
                         let constraints = wire_constraints(self.program, &expr.ty);
-                        let mut out = Vec::with_capacity(constraints.len());
+                        let mut outs = Vec::with_capacity(constraints.len());
+                        let mut ret_wires = Vec::with_capacity(constraints.len());
                         for (wt, c) in wtypes.into_iter().zip(constraints) {
                             let v = self.fresh_var(var_hint);
-                            self.instructions.push(CircuitInstr::PrivateInput {
-                                guard: pi_guard.clone(),
+                            outs.push(WitnessOut {
+                                var: v,
                                 val_t: wt,
-                                output: v,
+                                constraint: c,
                             });
-                            self.emit_wire_constraint(v, c);
-                            out.push(CircuitVal::Var(v));
+                            ret_wires.push(CircuitVal::Var(v));
                         }
-                        out
+                        self.instructions.push(CircuitInstr::Witness {
+                            guard: guard.clone(),
+                            target: WitnessTarget::Native(*kind),
+                            args: typed_args,
+                            ret_type: expr.ty.clone(),
+                            outs,
+                            host_outs: Vec::new(),
+                        });
+                        (ret_wires, Vec::new())
                     }
                     NativeWitnessKind::CreateZswapInput | NativeWitnessKind::CreateZswapOutput => {
-                        Vec::new()
+                        self.instructions.push(CircuitInstr::Witness {
+                            guard: guard.clone(),
+                            target: WitnessTarget::Native(*kind),
+                            args: typed_args,
+                            ret_type: expr.ty.clone(),
+                            outs: Vec::new(),
+                            host_outs: Vec::new(),
+                        });
+                        (Vec::new(), Vec::new())
                     }
                 }
             }
             ExprKind::PersistentHash { input_ty, arg } => {
-                let raw_inputs = self.lower_expr(arg, param_vals, locals, guard);
+                let raw_inputs = self.lower_expr(arg, scope, guard);
                 let inputs = self.encode_to_native_wires(input_ty, raw_inputs);
                 let alignment = AlignmentAtom::alignment_of(self.program, input_ty);
                 let bytes_var = self.fresh_var("bytes");
@@ -2140,10 +2592,10 @@ impl<'a> CircuitLowerer<'a> {
                     bytes: bytes_var,
                     outputs: vec![lo, hi],
                 });
-                vec![CircuitVal::Var(hi), CircuitVal::Var(lo)]
+                (vec![CircuitVal::Var(hi), CircuitVal::Var(lo)], Vec::new())
             }
             ExprKind::Keccak256 { input_ty, arg } => {
-                let raw_inputs = self.lower_expr(arg, param_vals, locals, guard);
+                let raw_inputs = self.lower_expr(arg, scope, guard);
                 let inputs = self.encode_to_native_wires(input_ty, raw_inputs);
                 let alignment = AlignmentAtom::alignment_of(self.program, input_ty);
                 let bytes_var = self.fresh_var("bytes");
@@ -2159,10 +2611,10 @@ impl<'a> CircuitLowerer<'a> {
                     bytes: bytes_var,
                     outputs: vec![lo, hi],
                 });
-                vec![CircuitVal::Var(hi), CircuitVal::Var(lo)]
+                (vec![CircuitVal::Var(hi), CircuitVal::Var(lo)], Vec::new())
             }
             ExprKind::Sha512 { input_ty, arg } => {
-                let raw_inputs = self.lower_expr(arg, param_vals, locals, guard);
+                let raw_inputs = self.lower_expr(arg, scope, guard);
                 let inputs = self.encode_to_native_wires(input_ty, raw_inputs);
                 let alignment = AlignmentAtom::alignment_of(self.program, input_ty);
                 let bytes_var = self.fresh_var("bytes");
@@ -2179,21 +2631,24 @@ impl<'a> CircuitLowerer<'a> {
                     bytes: bytes_var,
                     outputs: vec![w0, w1, w2],
                 });
-                vec![
-                    CircuitVal::Var(w2),
-                    CircuitVal::Var(w1),
-                    CircuitVal::Var(w0),
-                ]
+                (
+                    vec![
+                        CircuitVal::Var(w2),
+                        CircuitVal::Var(w1),
+                        CircuitVal::Var(w0),
+                    ],
+                    Vec::new(),
+                )
             }
             ExprKind::TransientHash { input_ty, arg } => {
-                let raw_inputs = self.lower_expr(arg, param_vals, locals, guard);
+                let raw_inputs = self.lower_expr(arg, scope, guard);
                 let inputs = self.encode_to_native_wires(input_ty, raw_inputs);
                 let out = self.fresh_var(hint.unwrap_or("hash"));
                 self.instructions.push(CircuitInstr::TransientHash {
                     inputs,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::PersistentCommit {
                 input_ty,
@@ -2201,9 +2656,9 @@ impl<'a> CircuitLowerer<'a> {
                 rand,
             } => {
                 // Upstream swaps `(value, rand)` so `rand` (`Bytes<32>`) comes first in `persistent_hash`.
-                let raw_val_wires = self.lower_expr(value, param_vals, locals, guard);
+                let raw_val_wires = self.lower_expr(value, scope, guard);
                 let val_wires = self.encode_to_native_wires(input_ty, raw_val_wires);
-                let rand_wires = self.lower_expr(rand, param_vals, locals, guard);
+                let rand_wires = self.lower_expr(rand, scope, guard);
                 let mut alignment = vec![AlignmentAtom::Bytes(32)];
                 alignment.extend(AlignmentAtom::alignment_of(self.program, input_ty));
                 let mut inputs = rand_wires;
@@ -2221,7 +2676,7 @@ impl<'a> CircuitLowerer<'a> {
                     bytes: bytes_var,
                     outputs: vec![lo, hi],
                 });
-                vec![CircuitVal::Var(hi), CircuitVal::Var(lo)]
+                (vec![CircuitVal::Var(hi), CircuitVal::Var(lo)], Vec::new())
             }
             ExprKind::TransientCommit {
                 input_ty,
@@ -2229,9 +2684,9 @@ impl<'a> CircuitLowerer<'a> {
                 rand,
             } => {
                 // Upstream moves `rand` (`Field`) first before `value` wires in `transient_hash`.
-                let raw_val_wires = self.lower_expr(value, param_vals, locals, guard);
+                let raw_val_wires = self.lower_expr(value, scope, guard);
                 let val_wires = self.encode_to_native_wires(input_ty, raw_val_wires);
-                let rand_wires = self.lower_expr(rand, param_vals, locals, guard);
+                let rand_wires = self.lower_expr(rand, scope, guard);
                 let mut inputs = rand_wires;
                 inputs.extend(val_wires);
                 let out = self.fresh_var(hint.unwrap_or("commit"));
@@ -2239,11 +2694,11 @@ impl<'a> CircuitLowerer<'a> {
                     inputs,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::FieldInv(inner) => {
                 let val = self
-                    .lower_expr(inner, param_vals, locals, guard)
+                    .lower_expr(inner, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
@@ -2252,27 +2707,27 @@ impl<'a> CircuitLowerer<'a> {
                     a: val,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::EcAdd { lhs, rhs } => {
                 let a = self
-                    .lower_expr(lhs, param_vals, locals, guard)
+                    .lower_expr(lhs, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
                 let b = self
-                    .lower_expr(rhs, param_vals, locals, guard)
+                    .lower_expr(rhs, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
                 let out = self.fresh_var(hint.unwrap_or("pt"));
                 self.instructions
                     .push(CircuitInstr::Add { a, b, output: out });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::EcNeg(inner) => {
                 let pt = self
-                    .lower_expr(inner, param_vals, locals, guard)
+                    .lower_expr(inner, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
@@ -2291,16 +2746,16 @@ impl<'a> CircuitLowerer<'a> {
                     y: CircuitVal::Var(y),
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::EcMul { point, scalar } => {
                 let pt = self
-                    .lower_expr(point, param_vals, locals, guard)
+                    .lower_expr(point, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
                 let sc = self
-                    .lower_expr(scalar, param_vals, locals, guard)
+                    .lower_expr(scalar, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
@@ -2310,11 +2765,11 @@ impl<'a> CircuitLowerer<'a> {
                     scalar: sc,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::EcMulGenerator(scalar) => {
                 let sc = self
-                    .lower_expr(scalar, param_vals, locals, guard)
+                    .lower_expr(scalar, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
@@ -2323,26 +2778,26 @@ impl<'a> CircuitLowerer<'a> {
                     scalar: sc,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::HashToCurve { input_ty, arg } => {
-                let raw_inputs = self.lower_expr(arg, param_vals, locals, guard);
+                let raw_inputs = self.lower_expr(arg, scope, guard);
                 let inputs = self.encode_to_native_wires(input_ty, raw_inputs);
                 let out = self.fresh_var(hint.unwrap_or("pt"));
                 self.instructions.push(CircuitInstr::HashToCurve {
                     inputs,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::ConstructJubjubPoint { x, y } => {
                 let xv = self
-                    .lower_expr(x, param_vals, locals, guard)
+                    .lower_expr(x, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
                 let yv = self
-                    .lower_expr(y, param_vals, locals, guard)
+                    .lower_expr(y, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
@@ -2352,11 +2807,11 @@ impl<'a> CircuitLowerer<'a> {
                     y: yv,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::PointCoord { point, is_y } => {
                 let pt = self
-                    .lower_expr(point, param_vals, locals, guard)
+                    .lower_expr(point, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
@@ -2364,21 +2819,21 @@ impl<'a> CircuitLowerer<'a> {
                 let y = self.fresh_var(if *is_y { hint.unwrap_or("y") } else { "ignore" });
                 self.instructions
                     .push(CircuitInstr::IntoCoordinates { point: pt, x, y });
-                vec![CircuitVal::Var(if *is_y { y } else { x })]
+                (vec![CircuitVal::Var(if *is_y { y } else { x })], Vec::new())
             }
             ExprKind::DegradeToTransient(inner) => {
-                let wires = self.lower_expr(inner, param_vals, locals, guard);
+                let wires = self.lower_expr(inner, scope, guard);
                 let lo = wires.get(1).cloned().unwrap_or(CircuitVal::Imm(0));
                 let out = self.fresh_var(hint.unwrap_or("t"));
                 self.instructions.push(CircuitInstr::Copy {
                     val: lo,
                     output: out,
                 });
-                vec![CircuitVal::Var(out)]
+                (vec![CircuitVal::Var(out)], Vec::new())
             }
             ExprKind::UpgradeFromTransient(inner) => {
                 let x = self
-                    .lower_expr(inner, param_vals, locals, guard)
+                    .lower_expr(inner, scope, guard)
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
@@ -2395,14 +2850,14 @@ impl<'a> CircuitLowerer<'a> {
                     val: CircuitVal::Imm(0),
                     output: hi,
                 });
-                vec![CircuitVal::Var(hi), CircuitVal::Var(lo)]
+                (vec![CircuitVal::Var(hi), CircuitVal::Var(lo)], Vec::new())
             }
             ExprKind::MerkleTreePathRoot {
                 depth,
                 leaf_ty,
                 path,
             } => {
-                let path_vals = self.lower_expr(path, param_vals, locals, guard);
+                let path_vals = self.lower_expr(path, scope, guard);
                 let leaf_width = wire_count(self.program, leaf_ty);
                 let leaf_vals = &path_vals[..leaf_width];
 
@@ -2463,15 +2918,18 @@ impl<'a> CircuitLowerer<'a> {
                     });
                     acc = CircuitVal::Var(next);
                 }
-                vec![acc]
+                (vec![acc], Vec::new())
             }
             ExprKind::CircuitCall { circuit, args } => {
-                let lowered_args: Vec<Vec<CircuitVal>> = args
-                    .iter()
-                    .map(|a| self.lower_expr(a, param_vals, locals, guard))
-                    .collect();
+                let mut lowered_wires = Vec::with_capacity(args.len());
+                let mut lowered_hosts = Vec::with_capacity(args.len());
+                for a in args {
+                    let (ws, hs) = self.lower_expr_typed(a, scope, guard, None);
+                    lowered_wires.push(ws);
+                    lowered_hosts.push(hs);
+                }
                 let callee = self.program.circuit(*circuit);
-                self.lower_circuit_body(callee, &lowered_args, guard)
+                self.lower_circuit_body_full(callee, &lowered_wires, &lowered_hosts, guard)
             }
             ExprKind::ContractCall {
                 contract,
@@ -2479,10 +2937,21 @@ impl<'a> CircuitLowerer<'a> {
                 method,
                 args,
             } => {
-                let recv_vals = self.lower_expr(receiver, param_vals, locals, guard);
+                let (recv_vals, recv_hosts) = self.lower_expr_typed(receiver, scope, guard, None);
+                let mut typed_args = Vec::with_capacity(1 + args.len());
+                typed_args.push(TypedVal {
+                    ty: receiver.ty.clone(),
+                    wires: recv_vals.clone(),
+                    host_vars: recv_hosts,
+                });
                 let mut encoded_args = Vec::new();
                 for a in args {
-                    let raw = self.lower_expr(a, param_vals, locals, guard);
+                    let (raw, hs) = self.lower_expr_typed(a, scope, guard, None);
+                    typed_args.push(TypedVal {
+                        ty: a.ty.clone(),
+                        wires: raw.clone(),
+                        host_vars: hs,
+                    });
                     encoded_args.extend(self.encode_to_native_wires(&a.ty, raw));
                 }
                 let sig = self
@@ -2493,29 +2962,36 @@ impl<'a> CircuitLowerer<'a> {
                     .find(|c| c.name == *method)
                     .expect("sema validated contract method");
                 let ret_ty = sig.ret_type.clone();
-                let pi_guard = if guard.is_const_true() {
-                    None
-                } else {
-                    Some(guard.clone())
-                };
                 let ret_wtypes = wire_types(self.program, &ret_ty);
                 let ret_constraints = wire_constraints(self.program, &ret_ty);
+                let mut outs = Vec::with_capacity(ret_wtypes.len() + 1);
                 let mut ret_vals = Vec::with_capacity(ret_wtypes.len());
                 for (wt, c) in ret_wtypes.into_iter().zip(ret_constraints) {
                     let v = self.fresh_var(hint.unwrap_or("cc"));
-                    self.instructions.push(CircuitInstr::PrivateInput {
-                        guard: pi_guard.clone(),
+                    outs.push(WitnessOut {
+                        var: v,
                         val_t: wt,
-                        output: v,
+                        constraint: c,
                     });
-                    self.emit_wire_constraint(v, c);
                     ret_vals.push(CircuitVal::Var(v));
                 }
                 let cc_rand = self.fresh_var("cc_rand");
-                self.instructions.push(CircuitInstr::PrivateInput {
-                    guard: pi_guard,
+                outs.push(WitnessOut {
+                    var: cc_rand,
                     val_t: WireType::Native,
-                    output: cc_rand,
+                    constraint: WireConstraint::None,
+                });
+                let host_outs = self.alloc_host_vars(&ret_ty);
+                self.instructions.push(CircuitInstr::Witness {
+                    guard: guard.clone(),
+                    target: WitnessTarget::ContractCall {
+                        contract: *contract,
+                        method: method.clone(),
+                    },
+                    args: typed_args,
+                    ret_type: ret_ty.clone(),
+                    outs,
+                    host_outs: host_outs.clone(),
                 });
                 let encoded_ret = self.encode_to_native_wires(&ret_ty, ret_vals.clone());
                 let mut commit_inputs = vec![CircuitVal::Var(cc_rand)];
@@ -2527,13 +3003,15 @@ impl<'a> CircuitLowerer<'a> {
                     output: comm,
                 });
                 let ep_vals = bytes_to_wires(&entry_point_hash(method));
-                self.emit_kernel_claim_contract_call(
-                    recv_vals,
-                    ep_vals,
-                    vec![CircuitVal::Var(comm)],
-                    guard,
-                );
-                ret_vals
+                self.emit_ledger_txn(guard, |_, txn| {
+                    Self::emit_kernel_claim_contract_call_txn(
+                        txn,
+                        recv_vals,
+                        ep_vals,
+                        vec![CircuitVal::Var(comm)],
+                    );
+                });
+                (ret_vals, host_outs)
             }
             ExprKind::Emit {
                 event_tag,
@@ -2542,11 +3020,10 @@ impl<'a> CircuitLowerer<'a> {
                 value,
                 ..
             } => {
-                let raw_vals = self.lower_expr(value, param_vals, locals, guard);
+                let raw_vals = self.lower_expr(value, scope, guard);
                 let payload_wires = self.lower_serialize_wires(event_ty, &raw_vals, *payload_len);
-                self.emit_impact(
-                    guard,
-                    ImpactVmOp::Push {
+                self.emit_ledger_txn(guard, |_, txn| {
+                    txn.push_op(ImpactVmOp::Push {
                         storage: false,
                         value: ImpactStateValue::Array(vec![
                             ImpactStateValue::cell_u32(1),
@@ -2556,28 +3033,34 @@ impl<'a> CircuitLowerer<'a> {
                                 values: payload_wires,
                             },
                         ]),
-                    },
-                );
-                self.emit_impact(guard, ImpactVmOp::Log);
-                Vec::new()
+                    });
+                    txn.push_op(ImpactVmOp::Log);
+                });
+                (Vec::new(), Vec::new())
             }
             ExprKind::Serialize {
                 len,
                 input_ty,
                 value,
             } => {
-                let raw_vals = self.lower_expr(value, param_vals, locals, guard);
-                self.lower_serialize_wires(input_ty, &raw_vals, *len)
+                let raw_vals = self.lower_expr(value, scope, guard);
+                (
+                    self.lower_serialize_wires(input_ty, &raw_vals, *len),
+                    Vec::new(),
+                )
             }
             ExprKind::Deserialize {
                 len,
                 target_ty,
                 bytes,
             } => {
-                let raw_bytes = self.lower_expr(bytes, param_vals, locals, guard);
+                let raw_bytes = self.lower_expr(bytes, scope, guard);
                 let byte_vals = self.unpack_bytes_wires(&raw_bytes, *len);
                 let mut offset = 0usize;
-                self.lower_deserialize_from_bytes(target_ty, &byte_vals, &mut offset)
+                (
+                    self.lower_deserialize_from_bytes(target_ty, &byte_vals, &mut offset),
+                    Vec::new(),
+                )
             }
             ExprKind::LedgerCall {
                 field,
@@ -2593,7 +3076,7 @@ impl<'a> CircuitLowerer<'a> {
                     .map(|&s| PathSegment::Static(s))
                     .collect();
                 for key_expr in key_path {
-                    let raw_vals = self.lower_expr(key_expr, param_vals, locals, guard);
+                    let raw_vals = self.lower_expr(key_expr, scope, guard);
                     let vals = self.encode_to_native_wires(&key_expr.ty, raw_vals);
                     let align = AlignmentAtom::alignment_of(self.program, &key_expr.ty);
                     full_path.push(PathSegment::Dynamic {
@@ -2602,69 +3085,47 @@ impl<'a> CircuitLowerer<'a> {
                     });
                 }
                 let depth = full_path.len() as u8;
-                let pi_guard = if guard.is_const_true() {
-                    None
-                } else {
-                    Some(guard.clone())
-                };
-                match op {
+                let out_wires = self.emit_ledger_txn(guard, |this, txn| match op {
                     LedgerOp::CellRead => {
                         let cell_ty = target_adt
                             .cell_type()
                             .expect("sema validated CellRead target");
-                        let alignment = AlignmentAtom::alignment_of(self.program, cell_ty);
-                        let wtypes = wire_types(self.program, cell_ty);
-                        let mut results = Vec::with_capacity(wtypes.len());
-                        for wt in wtypes {
-                            let out = self.fresh_var(&ledger_field.name);
-                            self.instructions.push(CircuitInstr::PublicInput {
-                                guard: pi_guard.clone(),
-                                val_t: wt,
-                                output: out,
-                            });
-                            results.push(CircuitVal::Var(out));
-                        }
-                        let popeq_results = self.encode_to_native_wires(cell_ty, results.clone());
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: false,
-                                alignment,
-                                results: popeq_results,
-                            },
-                        );
+                        let alignment = AlignmentAtom::alignment_of(this.program, cell_ty);
+                        let (results, popeq_results) =
+                            txn.add_read(this, cell_ty, &ledger_field.name);
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: false,
+                            alignment,
+                            results: popeq_results,
+                        });
                         results
                     }
                     LedgerOp::CellWrite | LedgerOp::CellWriteCoin => {
                         let cell_ty = target_adt
                             .cell_type()
                             .expect("sema validated CellWrite target");
-                        let alignment = AlignmentAtom::alignment_of(self.program, cell_ty);
+                        let alignment = AlignmentAtom::alignment_of(this.program, cell_ty);
                         let values = if *op == LedgerOp::CellWriteCoin {
-                            let mut coin_vals =
-                                self.lower_expr(&args[0], param_vals, locals, guard);
-                            let _recip_vals = self.lower_expr(&args[1], param_vals, locals, guard);
+                            let mut coin_vals = this.lower_expr(&args[0], scope, guard);
+                            let _recip_vals = this.lower_expr(&args[1], scope, guard);
                             // Append placeholder mt_index (Uint<64> = 1 wire) to match QualifiedShieldedCoinInfo.
                             coin_vals.push(CircuitVal::Imm(0));
-                            self.encode_to_native_wires(cell_ty, coin_vals)
+                            this.encode_to_native_wires(cell_ty, coin_vals)
                         } else {
-                            let raw_values = self.lower_expr(&args[0], param_vals, locals, guard);
-                            self.encode_to_native_wires(cell_ty, raw_values)
+                            let raw_values = this.lower_expr(&args[0], scope, guard);
+                            this.encode_to_native_wires(cell_ty, raw_values)
                         };
-                        self.emit_write_at_path(
+                        Self::emit_write_at_path_txn(
+                            txn,
                             full_path,
                             ImpactStateValue::Cell { alignment, values },
                             false,
-                            guard,
                         );
                         Vec::new()
                     }
@@ -2675,152 +3136,105 @@ impl<'a> CircuitLowerer<'a> {
                     | LedgerOp::ListResetToDefault
                     | LedgerOp::MerkleTreeResetToDefault
                     | LedgerOp::HistoricMerkleTreeResetToDefault => {
-                        let init_val = adt_initial_state_value(self.program, target_adt);
+                        let init_val = adt_initial_state_value(this.program, target_adt);
                         let is_hmt = matches!(target_adt, LedgerAdt::HistoricMerkleTree { .. });
-                        self.emit_write_at_path(full_path, init_val, is_hmt, guard);
+                        Self::emit_write_at_path_txn(txn, full_path, init_val, is_hmt);
                         Vec::new()
                     }
                     LedgerOp::CounterIncrement => {
                         let immediate = if let Some(v) = eval_const_u128(&args[0]) {
                             CircuitVal::Imm(v as i128)
                         } else {
-                            self.lower_expr(&args[0], param_vals, locals, guard)
+                            this.lower_expr(&args[0], scope, guard)
                                 .into_iter()
                                 .next()
                                 .unwrap_or(CircuitVal::Imm(0))
                         };
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Addi { immediate });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth,
-                            },
-                        );
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Addi { immediate });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth,
+                        });
                         Vec::new()
                     }
                     LedgerOp::CounterDecrement => {
                         let immediate = if let Some(v) = eval_const_u128(&args[0]) {
                             CircuitVal::Imm(v as i128)
                         } else {
-                            self.lower_expr(&args[0], param_vals, locals, guard)
+                            this.lower_expr(&args[0], scope, guard)
                                 .into_iter()
                                 .next()
                                 .unwrap_or(CircuitVal::Imm(0))
                         };
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Subi { immediate });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth,
-                            },
-                        );
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Subi { immediate });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth,
+                        });
                         Vec::new()
                     }
                     LedgerOp::CounterRead => {
-                        let out = self.fresh_var(&ledger_field.name);
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let (results, popeq_results) =
+                            txn.add_read(this, &Type::Uint(64), &ledger_field.name);
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(8)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(8)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::SetIsEmpty | LedgerOp::MapIsEmpty => {
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Size);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u64(0),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Eq);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        txn.push_op(ImpactVmOp::Size);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u64(0),
+                        });
+                        txn.push_op(ImpactVmOp::Eq);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::SetSize | LedgerOp::MapSize => {
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let (results, popeq_results) = txn.add_read(this, &Type::Uint(64), "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Size);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(8)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        txn.push_op(ImpactVmOp::Size);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(8)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::SetMember | LedgerOp::MapMember => {
                         let key_ty = match target_adt {
@@ -2828,99 +3242,69 @@ impl<'a> CircuitLowerer<'a> {
                             LedgerAdt::Map { key, .. } => key.as_ref(),
                             _ => unreachable!("sema validated member target"),
                         };
-                        let key_align = AlignmentAtom::alignment_of(self.program, key_ty);
-                        let raw_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let elem_vals = self.encode_to_native_wires(key_ty, raw_vals);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let key_align = AlignmentAtom::alignment_of(this.program, key_ty);
+                        let raw_vals = this.lower_expr(&args[0], scope, guard);
+                        let elem_vals = this.encode_to_native_wires(key_ty, raw_vals);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: key_align,
+                                values: elem_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: key_align,
-                                    values: elem_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Member);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Member);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::SetInsert | LedgerOp::SetInsertCoin => {
                         let LedgerAdt::Set(elem_ty) = target_adt else {
                             unreachable!("sema validated SetInsert target");
                         };
-                        let alignment = AlignmentAtom::alignment_of(self.program, elem_ty);
+                        let alignment = AlignmentAtom::alignment_of(this.program, elem_ty);
                         let elem_vals = if *op == LedgerOp::SetInsertCoin {
-                            let mut coin_vals =
-                                self.lower_expr(&args[0], param_vals, locals, guard);
-                            let _recip_vals = self.lower_expr(&args[1], param_vals, locals, guard);
+                            let mut coin_vals = this.lower_expr(&args[0], scope, guard);
+                            let _recip_vals = this.lower_expr(&args[1], scope, guard);
                             coin_vals.push(CircuitVal::Imm(0));
-                            self.encode_to_native_wires(elem_ty, coin_vals)
+                            this.encode_to_native_wires(elem_ty, coin_vals)
                         } else {
-                            let raw_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                            self.encode_to_native_wires(elem_ty, raw_vals)
+                            let raw_vals = this.lower_expr(&args[0], scope, guard);
+                            this.encode_to_native_wires(elem_ty, raw_vals)
                         };
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment,
+                                values: elem_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment,
-                                    values: elem_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: true,
-                                value: ImpactStateValue::Null,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: false,
-                                n: 1,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth,
-                            },
-                        );
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: true,
+                            value: ImpactStateValue::Null,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: false,
+                            n: 1,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth,
+                        });
                         Vec::new()
                     }
                     LedgerOp::SetRemove | LedgerOp::MapRemove => {
@@ -2929,35 +3313,26 @@ impl<'a> CircuitLowerer<'a> {
                             LedgerAdt::Map { key, .. } => key.as_ref(),
                             _ => unreachable!("sema validated remove target"),
                         };
-                        let key_align = AlignmentAtom::alignment_of(self.program, key_ty);
-                        let raw_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let elem_vals = self.encode_to_native_wires(key_ty, raw_vals);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
+                        let key_align = AlignmentAtom::alignment_of(this.program, key_ty);
+                        let raw_vals = this.lower_expr(&args[0], scope, guard);
+                        let elem_vals = this.encode_to_native_wires(key_ty, raw_vals);
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: key_align,
+                                values: elem_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: key_align,
-                                    values: elem_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Rem { cached: false });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth,
-                            },
-                        );
+                        });
+                        txn.push_op(ImpactVmOp::Rem { cached: false });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth,
+                        });
                         Vec::new()
                     }
                     LedgerOp::MapLookup => {
@@ -2967,69 +3342,48 @@ impl<'a> CircuitLowerer<'a> {
                         let val_ty = value
                             .cell_type()
                             .expect("sema validated MapLookup value is Cell");
-                        let key_align = AlignmentAtom::alignment_of(self.program, key);
-                        let raw_key_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let key_vals = self.encode_to_native_wires(key, raw_key_vals);
-                        let val_align = AlignmentAtom::alignment_of(self.program, val_ty);
-                        let wtypes = wire_types(self.program, val_ty);
-                        let mut results = Vec::with_capacity(wtypes.len());
-                        for wt in wtypes {
-                            let out = self.fresh_var("t");
-                            self.instructions.push(CircuitInstr::PublicInput {
-                                guard: pi_guard.clone(),
-                                val_t: wt,
-                                output: out,
-                            });
-                            results.push(CircuitVal::Var(out));
-                        }
-                        let popeq_results = self.encode_to_native_wires(val_ty, results.clone());
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Dynamic {
-                                    alignment: key_align,
-                                    values: key_vals,
-                                }],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: false,
-                                alignment: val_align,
-                                results: popeq_results,
-                            },
-                        );
+                        let key_align = AlignmentAtom::alignment_of(this.program, key);
+                        let raw_key_vals = this.lower_expr(&args[0], scope, guard);
+                        let key_vals = this.encode_to_native_wires(key, raw_key_vals);
+                        let val_align = AlignmentAtom::alignment_of(this.program, val_ty);
+                        let (results, popeq_results) = txn.add_read(this, val_ty, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Dynamic {
+                                alignment: key_align,
+                                values: key_vals,
+                            }],
+                        });
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: false,
+                            alignment: val_align,
+                            results: popeq_results,
+                        });
                         results
                     }
                     LedgerOp::MapInsert | LedgerOp::MapInsertCoin => {
                         let LedgerAdt::Map { key, value } = target_adt else {
                             unreachable!("sema validated MapInsert target");
                         };
-                        let key_align = AlignmentAtom::alignment_of(self.program, key);
-                        let raw_key_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let key_vals = self.encode_to_native_wires(key, raw_key_vals);
+                        let key_align = AlignmentAtom::alignment_of(this.program, key);
+                        let raw_key_vals = this.lower_expr(&args[0], scope, guard);
+                        let key_vals = this.encode_to_native_wires(key, raw_key_vals);
                         let val_state = if *op == LedgerOp::MapInsertCoin {
                             let val_ty = value
                                 .cell_type()
                                 .expect("sema validated MapInsertCoin value type");
-                            let val_align = AlignmentAtom::alignment_of(self.program, val_ty);
-                            let mut coin_vals =
-                                self.lower_expr(&args[1], param_vals, locals, guard);
-                            let _recip_vals = self.lower_expr(&args[2], param_vals, locals, guard);
+                            let val_align = AlignmentAtom::alignment_of(this.program, val_ty);
+                            let mut coin_vals = this.lower_expr(&args[1], scope, guard);
+                            let _recip_vals = this.lower_expr(&args[2], scope, guard);
                             coin_vals.push(CircuitVal::Imm(0));
-                            let val_wires = self.encode_to_native_wires(val_ty, coin_vals);
+                            let val_wires = this.encode_to_native_wires(val_ty, coin_vals);
                             ImpactStateValue::Cell {
                                 alignment: val_align,
                                 values: val_wires,
@@ -3037,18 +3391,17 @@ impl<'a> CircuitLowerer<'a> {
                         } else {
                             match &args[1].kind {
                                 ExprKind::DefaultAdt(val_adt) => {
-                                    adt_initial_state_value(self.program, val_adt)
+                                    adt_initial_state_value(this.program, val_adt)
                                 }
                                 _ => {
                                     let val_ty = value
                                         .cell_type()
                                         .expect("sema validated MapInsert value type");
                                     let val_align =
-                                        AlignmentAtom::alignment_of(self.program, val_ty);
-                                    let raw_val_wires =
-                                        self.lower_expr(&args[1], param_vals, locals, guard);
+                                        AlignmentAtom::alignment_of(this.program, val_ty);
+                                    let raw_val_wires = this.lower_expr(&args[1], scope, guard);
                                     let val_wires =
-                                        self.encode_to_native_wires(val_ty, raw_val_wires);
+                                        this.encode_to_native_wires(val_ty, raw_val_wires);
                                     ImpactStateValue::Cell {
                                         alignment: val_align,
                                         values: val_wires,
@@ -3056,363 +3409,238 @@ impl<'a> CircuitLowerer<'a> {
                                 }
                             }
                         };
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: key_align,
+                                values: key_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: key_align,
-                                    values: key_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: true,
-                                value: val_state,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: false,
-                                n: 1,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth,
-                            },
-                        );
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: true,
+                            value: val_state,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: false,
+                            n: 1,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth,
+                        });
                         Vec::new()
                     }
                     LedgerOp::MapInsertDefault => {
                         let LedgerAdt::Map { key, value } = target_adt else {
                             unreachable!("sema validated MapInsertDefault target");
                         };
-                        let key_align = AlignmentAtom::alignment_of(self.program, key);
-                        let raw_key_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let key_vals = self.encode_to_native_wires(key, raw_key_vals);
-                        let val_state = adt_initial_state_value(self.program, value);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
+                        let key_align = AlignmentAtom::alignment_of(this.program, key);
+                        let raw_key_vals = this.lower_expr(&args[0], scope, guard);
+                        let key_vals = this.encode_to_native_wires(key, raw_key_vals);
+                        let val_state = adt_initial_state_value(this.program, value);
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: key_align,
+                                values: key_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: key_align,
-                                    values: key_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: true,
-                                value: val_state,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: false,
-                                n: 1,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth,
-                            },
-                        );
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: true,
+                            value: val_state,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: false,
+                            n: 1,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth,
+                        });
                         Vec::new()
                     }
                     LedgerOp::ListIsEmpty => {
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(1)],
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Type);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u8(1),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Eq);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(1)],
+                        });
+                        txn.push_op(ImpactVmOp::Type);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u8(1),
+                        });
+                        txn.push_op(ImpactVmOp::Eq);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::ListLength => {
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let (results, popeq_results) = txn.add_read(this, &Type::Uint(64), "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(2)],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(8)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(2)],
+                        });
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(8)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::ListHead => {
                         let LedgerAdt::List(elem_ty) = target_adt else {
                             unreachable!("sema validated ListHead target");
                         };
                         let maybe_ty = Type::Maybe(elem_ty.clone());
-                        let elem_align = AlignmentAtom::alignment_of(self.program, elem_ty);
+                        let elem_align = AlignmentAtom::alignment_of(this.program, elem_ty);
                         let mut maybe_align = vec![AlignmentAtom::Bytes(1)];
                         maybe_align.extend(elem_align.iter().copied());
-                        let wtypes = wire_types(self.program, &maybe_ty);
-                        let mut results = Vec::with_capacity(wtypes.len());
-                        for wt in wtypes {
-                            let out = self.fresh_var("t");
-                            self.instructions.push(CircuitInstr::PublicInput {
-                                guard: pi_guard.clone(),
-                                val_t: wt,
-                                output: out,
-                            });
-                            results.push(CircuitVal::Var(out));
-                        }
-                        let popeq_results = self.encode_to_native_wires(&maybe_ty, results.clone());
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
+                        let (results, popeq_results) = txn.add_read(this, &maybe_ty, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(0)],
+                        });
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Type);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u8(1),
+                        });
+                        txn.push_op(ImpactVmOp::Eq);
+                        txn.push_op(ImpactVmOp::Branch { skip: 4 });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u8(1),
+                        });
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
+                        txn.push_op(ImpactVmOp::Concat {
+                            cached: false,
+                            n: 2 + max_sizeof(&elem_align),
+                        });
+                        txn.push_op(ImpactVmOp::Jmp { skip: 2 });
+                        txn.push_op(ImpactVmOp::Pop);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: maybe_align.clone(),
+                                values: default_encoded_native_values(this.program, &maybe_ty),
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(0)],
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(guard, ImpactVmOp::Type);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u8(1),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Eq);
-                        self.emit_impact(guard, ImpactVmOp::Branch { skip: 4 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u8(1),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Concat {
-                                cached: false,
-                                n: 2 + max_sizeof(&elem_align),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Jmp { skip: 2 });
-                        self.emit_impact(guard, ImpactVmOp::Pop);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: maybe_align.clone(),
-                                    values: default_encoded_native_values(self.program, &maybe_ty),
-                                },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: maybe_align,
-                                results: popeq_results,
-                            },
-                        );
+                        });
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: maybe_align,
+                            results: popeq_results,
+                        });
                         results
                     }
                     LedgerOp::ListPopFront => {
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(1)],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth,
-                            },
-                        );
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(1)],
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth,
+                        });
                         Vec::new()
                     }
                     LedgerOp::ListPushFront | LedgerOp::ListPushFrontCoin => {
                         let LedgerAdt::List(elem_ty) = target_adt else {
                             unreachable!("sema validated ListPushFront target");
                         };
-                        let val_align = AlignmentAtom::alignment_of(self.program, elem_ty);
+                        let val_align = AlignmentAtom::alignment_of(this.program, elem_ty);
                         let val_wires = if *op == LedgerOp::ListPushFrontCoin {
-                            let mut coin_vals =
-                                self.lower_expr(&args[0], param_vals, locals, guard);
-                            let _recip_vals = self.lower_expr(&args[1], param_vals, locals, guard);
+                            let mut coin_vals = this.lower_expr(&args[0], scope, guard);
+                            let _recip_vals = this.lower_expr(&args[1], scope, guard);
                             coin_vals.push(CircuitVal::Imm(0));
-                            self.encode_to_native_wires(elem_ty, coin_vals)
+                            this.encode_to_native_wires(elem_ty, coin_vals)
                         } else {
-                            let raw_val_wires =
-                                self.lower_expr(&args[0], param_vals, locals, guard);
-                            self.encode_to_native_wires(elem_ty, raw_val_wires)
+                            let raw_val_wires = this.lower_expr(&args[0], scope, guard);
+                            this.encode_to_native_wires(elem_ty, raw_val_wires)
                         };
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(2)],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Addi {
-                                immediate: CircuitVal::Imm(1),
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: true,
-                                value: ImpactStateValue::Array(vec![
-                                    ImpactStateValue::Cell {
-                                        alignment: val_align,
-                                        values: val_wires,
-                                    },
-                                    ImpactStateValue::Null,
-                                    ImpactStateValue::Null,
-                                ]),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u8(2),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-                        self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 1 });
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u8(1),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth + 1,
-                            },
-                        );
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(2)],
+                        });
+                        txn.push_op(ImpactVmOp::Addi {
+                            immediate: CircuitVal::Imm(1),
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: true,
+                            value: ImpactStateValue::Array(vec![
+                                ImpactStateValue::Cell {
+                                    alignment: val_align,
+                                    values: val_wires,
+                                },
+                                ImpactStateValue::Null,
+                                ImpactStateValue::Null,
+                            ]),
+                        });
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u8(2),
+                        });
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
+                        txn.push_op(ImpactVmOp::Ins { cached: true, n: 1 });
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u8(1),
+                        });
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth + 1,
+                        });
                         Vec::new()
                     }
                     LedgerOp::MerkleTreeInsert
@@ -3426,31 +3654,31 @@ impl<'a> CircuitLowerer<'a> {
                         let hash_pair: Vec<CircuitVal> = match op {
                             LedgerOp::MerkleTreeInsertHash
                             | LedgerOp::MerkleTreeInsertHashIndex => {
-                                self.lower_expr(&args[0], param_vals, locals, guard)
+                                this.lower_expr(&args[0], scope, guard)
                             }
                             _ => {
-                                let alignment = AlignmentAtom::alignment_of(self.program, elem_ty);
+                                let alignment = AlignmentAtom::alignment_of(this.program, elem_ty);
                                 let raw_item_vals = if *op == LedgerOp::MerkleTreeInsertIndexDefault
                                 {
-                                    self.lower_default(elem_ty)
+                                    this.lower_default(elem_ty)
                                 } else {
-                                    self.lower_expr(&args[0], param_vals, locals, guard)
+                                    this.lower_expr(&args[0], scope, guard)
                                 };
-                                let item_vals = self.encode_to_native_wires(elem_ty, raw_item_vals);
+                                let item_vals = this.encode_to_native_wires(elem_ty, raw_item_vals);
                                 let mut leaf_align = vec![AlignmentAtom::Bytes(6)];
                                 leaf_align.extend(alignment);
                                 let mut hash_inputs = bytes_to_wires(b"mdn:lh");
                                 hash_inputs.extend(item_vals);
 
-                                let bytes_var = self.fresh_var("bytes");
-                                self.instructions.push(CircuitInstr::PersistentHash {
+                                let bytes_var = this.fresh_var("bytes");
+                                this.instructions.push(CircuitInstr::PersistentHash {
                                     alignment: leaf_align,
                                     inputs: hash_inputs,
                                     output: bytes_var,
                                 });
-                                let lo = self.fresh_var("hash");
-                                let hi = self.fresh_var("hash");
-                                self.instructions.push(CircuitInstr::BytesIntoNatives {
+                                let lo = this.fresh_var("hash");
+                                let hi = this.fresh_var("hash");
+                                this.instructions.push(CircuitInstr::BytesIntoNatives {
                                     bytes: bytes_var,
                                     outputs: vec![lo, hi],
                                 });
@@ -3459,106 +3687,74 @@ impl<'a> CircuitLowerer<'a> {
                         };
                         let explicit_idx: Option<CircuitVal> = match op {
                             LedgerOp::MerkleTreeInsertIndex
-                            | LedgerOp::MerkleTreeInsertHashIndex => self
-                                .lower_expr(&args[1], param_vals, locals, guard)
-                                .into_iter()
-                                .next(),
-                            LedgerOp::MerkleTreeInsertIndexDefault => self
-                                .lower_expr(&args[0], param_vals, locals, guard)
-                                .into_iter()
-                                .next(),
+                            | LedgerOp::MerkleTreeInsertHashIndex => {
+                                this.lower_expr(&args[1], scope, guard).into_iter().next()
+                            }
+                            LedgerOp::MerkleTreeInsertIndexDefault => {
+                                this.lower_expr(&args[0], scope, guard).into_iter().next()
+                            }
                             _ => None,
                         };
 
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: vec![PathSegment::Static(0)],
-                            },
-                        );
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: vec![PathSegment::Static(0)],
+                        });
                         if let Some(idx_val) = explicit_idx {
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Push {
-                                    storage: false,
-                                    value: ImpactStateValue::Cell {
-                                        alignment: vec![AlignmentAtom::Bytes(8)],
-                                        values: vec![idx_val],
-                                    },
-                                },
-                            );
-                        } else {
-                            self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Idx {
-                                    cached: false,
-                                    push_path: false,
-                                    path: vec![PathSegment::Static(1)],
-                                },
-                            );
-                        }
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: true,
+                            txn.push_op(ImpactVmOp::Push {
+                                storage: false,
                                 value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(32)],
-                                    values: hash_pair,
+                                    alignment: vec![AlignmentAtom::Bytes(8)],
+                                    values: vec![idx_val],
                                 },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
+                            });
+                        } else {
+                            txn.push_op(ImpactVmOp::Dup { n: 2 });
+                            txn.push_op(ImpactVmOp::Idx {
                                 cached: false,
-                                n: 1,
+                                push_path: false,
+                                path: vec![PathSegment::Static(1)],
+                            });
+                        }
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: true,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(32)],
+                                values: hash_pair,
                             },
-                        );
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: false,
+                            n: 1,
+                        });
                         if matches!(
                             op,
                             LedgerOp::MerkleTreeInsert | LedgerOp::MerkleTreeInsertHash
                         ) {
-                            self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 1 });
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Idx {
-                                    cached: false,
-                                    push_path: true,
-                                    path: vec![PathSegment::Static(1)],
-                                },
-                            );
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Addi {
-                                    immediate: CircuitVal::Imm(1),
-                                },
-                            );
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Ins {
-                                    cached: true,
-                                    n: depth + 1,
-                                },
-                            );
+                            txn.push_op(ImpactVmOp::Ins { cached: true, n: 1 });
+                            txn.push_op(ImpactVmOp::Idx {
+                                cached: false,
+                                push_path: true,
+                                path: vec![PathSegment::Static(1)],
+                            });
+                            txn.push_op(ImpactVmOp::Addi {
+                                immediate: CircuitVal::Imm(1),
+                            });
+                            txn.push_op(ImpactVmOp::Ins {
+                                cached: true,
+                                n: depth + 1,
+                            });
                         } else {
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Ins {
-                                    cached: true,
-                                    n: depth + 1,
-                                },
-                            );
+                            txn.push_op(ImpactVmOp::Ins {
+                                cached: true,
+                                n: depth + 1,
+                            });
                         }
                         Vec::new()
                     }
@@ -3569,94 +3765,60 @@ impl<'a> CircuitLowerer<'a> {
                             _ => unreachable!("sema validated isFull target"),
                         };
                         let capacity = 1u64 << tree_depth;
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(1)],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u64(capacity),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Lt);
-                        self.emit_impact(guard, ImpactVmOp::Neg);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(1)],
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u64(capacity),
+                        });
+                        txn.push_op(ImpactVmOp::Lt);
+                        txn.push_op(ImpactVmOp::Neg);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::MerkleTreeCheckRoot => {
-                        let rt_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let rt_vals = this.lower_expr(&args[0], scope, guard);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(0)],
+                        });
+                        txn.push_op(ImpactVmOp::Root);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Field],
+                                values: rt_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(0)],
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Root);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Field],
-                                    values: rt_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Eq);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Eq);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::HistoricMerkleTreeInsert
                     | LedgerOp::HistoricMerkleTreeInsertHash
@@ -3670,31 +3832,31 @@ impl<'a> CircuitLowerer<'a> {
                         let hash_pair: Vec<CircuitVal> = match op {
                             LedgerOp::HistoricMerkleTreeInsertHash
                             | LedgerOp::HistoricMerkleTreeInsertHashIndex => {
-                                self.lower_expr(&args[0], param_vals, locals, guard)
+                                this.lower_expr(&args[0], scope, guard)
                             }
                             _ => {
-                                let alignment = AlignmentAtom::alignment_of(self.program, elem_ty);
+                                let alignment = AlignmentAtom::alignment_of(this.program, elem_ty);
                                 let raw_item_vals =
                                     if *op == LedgerOp::HistoricMerkleTreeInsertIndexDefault {
-                                        self.lower_default(elem_ty)
+                                        this.lower_default(elem_ty)
                                     } else {
-                                        self.lower_expr(&args[0], param_vals, locals, guard)
+                                        this.lower_expr(&args[0], scope, guard)
                                     };
-                                let item_vals = self.encode_to_native_wires(elem_ty, raw_item_vals);
+                                let item_vals = this.encode_to_native_wires(elem_ty, raw_item_vals);
                                 let mut leaf_align = vec![AlignmentAtom::Bytes(6)];
                                 leaf_align.extend(alignment);
                                 let mut hash_inputs = bytes_to_wires(b"mdn:lh");
                                 hash_inputs.extend(item_vals);
 
-                                let bytes_var = self.fresh_var("bytes");
-                                self.instructions.push(CircuitInstr::PersistentHash {
+                                let bytes_var = this.fresh_var("bytes");
+                                this.instructions.push(CircuitInstr::PersistentHash {
                                     alignment: leaf_align,
                                     inputs: hash_inputs,
                                     output: bytes_var,
                                 });
-                                let lo = self.fresh_var("hash");
-                                let hi = self.fresh_var("hash");
-                                self.instructions.push(CircuitInstr::BytesIntoNatives {
+                                let lo = this.fresh_var("hash");
+                                let hi = this.fresh_var("hash");
+                                this.instructions.push(CircuitInstr::BytesIntoNatives {
                                     bytes: bytes_var,
                                     outputs: vec![lo, hi],
                                 });
@@ -3703,335 +3865,220 @@ impl<'a> CircuitLowerer<'a> {
                         };
                         let explicit_idx: Option<CircuitVal> = match op {
                             LedgerOp::HistoricMerkleTreeInsertIndex
-                            | LedgerOp::HistoricMerkleTreeInsertHashIndex => self
-                                .lower_expr(&args[1], param_vals, locals, guard)
-                                .into_iter()
-                                .next(),
-                            LedgerOp::HistoricMerkleTreeInsertIndexDefault => self
-                                .lower_expr(&args[0], param_vals, locals, guard)
-                                .into_iter()
-                                .next(),
+                            | LedgerOp::HistoricMerkleTreeInsertHashIndex => {
+                                this.lower_expr(&args[1], scope, guard).into_iter().next()
+                            }
+                            LedgerOp::HistoricMerkleTreeInsertIndexDefault => {
+                                this.lower_expr(&args[0], scope, guard).into_iter().next()
+                            }
                             _ => None,
                         };
 
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: full_path,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: true,
-                                path: vec![PathSegment::Static(0)],
-                            },
-                        );
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: full_path,
+                        });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: vec![PathSegment::Static(0)],
+                        });
                         if let Some(idx_val) = explicit_idx {
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Push {
-                                    storage: false,
-                                    value: ImpactStateValue::Cell {
-                                        alignment: vec![AlignmentAtom::Bytes(8)],
-                                        values: vec![idx_val],
-                                    },
-                                },
-                            );
-                        } else {
-                            self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Idx {
-                                    cached: false,
-                                    push_path: false,
-                                    path: vec![PathSegment::Static(1)],
-                                },
-                            );
-                        }
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: true,
+                            txn.push_op(ImpactVmOp::Push {
+                                storage: false,
                                 value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(32)],
-                                    values: hash_pair,
+                                    alignment: vec![AlignmentAtom::Bytes(8)],
+                                    values: vec![idx_val],
                                 },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
+                            });
+                        } else {
+                            txn.push_op(ImpactVmOp::Dup { n: 2 });
+                            txn.push_op(ImpactVmOp::Idx {
                                 cached: false,
-                                n: 1,
+                                push_path: false,
+                                path: vec![PathSegment::Static(1)],
+                            });
+                        }
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: true,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(32)],
+                                values: hash_pair,
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 1 });
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: false,
+                            n: 1,
+                        });
+                        txn.push_op(ImpactVmOp::Ins { cached: true, n: 1 });
                         if matches!(
                             op,
                             LedgerOp::HistoricMerkleTreeInsert
                                 | LedgerOp::HistoricMerkleTreeInsertHash
                         ) {
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Idx {
-                                    cached: false,
-                                    push_path: true,
-                                    path: vec![PathSegment::Static(1)],
-                                },
-                            );
-                            self.emit_impact(
-                                guard,
-                                ImpactVmOp::Addi {
-                                    immediate: CircuitVal::Imm(1),
-                                },
-                            );
-                            self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 1 });
-                        }
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
+                            txn.push_op(ImpactVmOp::Idx {
                                 cached: false,
                                 push_path: true,
-                                path: vec![PathSegment::Static(2)],
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(0)],
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Root);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: true,
-                                value: ImpactStateValue::Null,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: false,
-                                n: 1,
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Ins {
-                                cached: true,
-                                n: depth + 1,
-                            },
-                        );
+                                path: vec![PathSegment::Static(1)],
+                            });
+                            txn.push_op(ImpactVmOp::Addi {
+                                immediate: CircuitVal::Imm(1),
+                            });
+                            txn.push_op(ImpactVmOp::Ins { cached: true, n: 1 });
+                        }
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: true,
+                            path: vec![PathSegment::Static(2)],
+                        });
+                        txn.push_op(ImpactVmOp::Dup { n: 2 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(0)],
+                        });
+                        txn.push_op(ImpactVmOp::Root);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: true,
+                            value: ImpactStateValue::Null,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: false,
+                            n: 1,
+                        });
+                        txn.push_op(ImpactVmOp::Ins {
+                            cached: true,
+                            n: depth + 1,
+                        });
                         Vec::new()
                     }
                     LedgerOp::HistoricMerkleTreeResetHistory => {
                         let mut hist_path = full_path;
                         hist_path.push(PathSegment::Static(2));
-                        self.emit_write_at_path(
+                        Self::emit_write_at_path_txn(
+                            txn,
                             hist_path,
                             ImpactStateValue::EmptyMap,
                             false,
-                            guard,
                         );
                         Vec::new()
                     }
                     LedgerOp::HistoricMerkleTreeCheckRoot => {
-                        let rt_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let rt_vals = this.lower_expr(&args[0], scope, guard);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: vec![PathSegment::Static(2)],
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Field],
+                                values: rt_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: vec![PathSegment::Static(2)],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Field],
-                                    values: rt_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Member);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Member);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::CounterLessThan => {
-                        let threshold_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let threshold_vals = this.lower_expr(&args[0], scope, guard);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: false,
+                            push_path: false,
+                            path: full_path,
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: false,
-                                push_path: false,
-                                path: full_path,
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(8)],
+                                values: threshold_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(8)],
-                                    values: threshold_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Lt);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Lt);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::KernelSelf => {
-                        let alignment = AlignmentAtom::alignment_of(self.program, &expr.ty);
-                        let count = wire_count(self.program, &expr.ty);
-                        let mut results = Vec::with_capacity(count);
-                        for _ in 0..count {
-                            let out = self.fresh_var("self");
-                            self.instructions.push(CircuitInstr::PublicInput {
-                                guard: pi_guard.clone(),
-                                val_t: WireType::Native,
-                                output: out,
-                            });
-                            results.push(CircuitVal::Var(out));
-                        }
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Static(0)],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment,
-                                results: results.clone(),
-                            },
-                        );
+                        let alignment = AlignmentAtom::alignment_of(this.program, &expr.ty);
+                        let (results, popeq_results) = txn.add_read(this, &expr.ty, "self");
+                        txn.push_op(ImpactVmOp::Dup { n: 2 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Static(0)],
+                        });
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment,
+                            results: popeq_results,
+                        });
                         results
                     }
                     LedgerOp::KernelCaller => {
-                        let alignment = AlignmentAtom::alignment_of(self.program, &expr.ty);
-                        let count = wire_count(self.program, &expr.ty);
+                        let alignment = AlignmentAtom::alignment_of(this.program, &expr.ty);
+                        let count = wire_count(this.program, &expr.ty);
                         let max_sz = max_sizeof(&alignment);
-                        let mut results = Vec::with_capacity(count);
-                        for _ in 0..count {
-                            let out = self.fresh_var("caller");
-                            self.instructions.push(CircuitInstr::PublicInput {
-                                guard: pi_guard.clone(),
-                                val_t: WireType::Native,
-                                output: out,
-                            });
-                            results.push(CircuitVal::Var(out));
-                        }
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Static(6)],
+                        let (results, popeq_results) = txn.add_read(this, &expr.ty, "caller");
+                        txn.push_op(ImpactVmOp::Dup { n: 2 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Static(6)],
+                        });
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Type);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u8(1),
+                        });
+                        txn.push_op(ImpactVmOp::Eq);
+                        txn.push_op(ImpactVmOp::Branch { skip: 4 });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::cell_u8(1),
+                        });
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
+                        txn.push_op(ImpactVmOp::Concat {
+                            cached: false,
+                            n: max_sz,
+                        });
+                        txn.push_op(ImpactVmOp::Jmp { skip: 2 });
+                        txn.push_op(ImpactVmOp::Pop);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: alignment.clone(),
+                                values: vec![CircuitVal::Imm(0); count],
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(guard, ImpactVmOp::Type);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u8(1),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Eq);
-                        self.emit_impact(guard, ImpactVmOp::Branch { skip: 4 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::cell_u8(1),
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Concat {
-                                cached: false,
-                                n: max_sz,
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Jmp { skip: 2 });
-                        self.emit_impact(guard, ImpactVmOp::Pop);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: alignment.clone(),
-                                    values: vec![CircuitVal::Imm(0); count],
-                                },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment,
-                                results: results.clone(),
-                            },
-                        );
+                        });
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment,
+                            results: popeq_results,
+                        });
                         results
                     }
                     LedgerOp::KernelCheckpoint => {
-                        self.emit_impact(guard, ImpactVmOp::Ckpt);
+                        txn.push_op(ImpactVmOp::Ckpt);
                         Vec::new()
                     }
                     LedgerOp::KernelClaimZswapNullifier
@@ -4043,42 +4090,35 @@ impl<'a> CircuitLowerer<'a> {
                             LedgerOp::KernelClaimZswapCoinSpend => 2,
                             _ => unreachable!(),
                         };
-                        let vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: true,
-                                path: vec![PathSegment::Static(slot)],
+                        let vals = this.lower_expr(&args[0], scope, guard);
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: true,
+                            path: vec![PathSegment::Static(slot)],
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(32)],
+                                values: vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(32)],
-                                    values: vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Null,
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 2 });
-                        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Null,
+                        });
+                        txn.push_op(ImpactVmOp::Ins { cached: true, n: 2 });
+                        txn.push_op(ImpactVmOp::Swap { n: 0 });
                         Vec::new()
                     }
                     LedgerOp::KernelClaimContractCall => {
-                        let addr_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let ep_vals = self.lower_expr(&args[1], param_vals, locals, guard);
-                        let comm_vals = self.lower_expr(&args[2], param_vals, locals, guard);
-                        self.emit_kernel_claim_contract_call(addr_vals, ep_vals, comm_vals, guard);
+                        let addr_vals = this.lower_expr(&args[0], scope, guard);
+                        let ep_vals = this.lower_expr(&args[1], scope, guard);
+                        let comm_vals = this.lower_expr(&args[2], scope, guard);
+                        Self::emit_kernel_claim_contract_call_txn(
+                            txn, addr_vals, ep_vals, comm_vals,
+                        );
                         Vec::new()
                     }
                     LedgerOp::KernelMintShielded
@@ -4092,320 +4132,228 @@ impl<'a> CircuitLowerer<'a> {
                             LedgerOp::KernelIncUnshieldedOutputs => (7, 16),
                             _ => unreachable!(),
                         };
-                        let key_align = AlignmentAtom::alignment_of(self.program, &args[0].ty);
-                        let key_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let amt_vals = self.lower_expr(&args[1], param_vals, locals, guard);
-                        self.emit_kernel_effects_map_add(
-                            slot, key_align, key_vals, amt_bytes, amt_vals, guard,
+                        let key_align = AlignmentAtom::alignment_of(this.program, &args[0].ty);
+                        let key_vals = this.lower_expr(&args[0], scope, guard);
+                        let amt_vals = this.lower_expr(&args[1], scope, guard);
+                        Self::emit_kernel_effects_map_add_txn(
+                            txn, slot, key_align, key_vals, amt_bytes, amt_vals,
                         );
                         Vec::new()
                     }
                     LedgerOp::KernelClaimUnshieldedCoinSpend => {
-                        let tok_align = AlignmentAtom::alignment_of(self.program, &args[0].ty);
-                        let addr_align = AlignmentAtom::alignment_of(self.program, &args[1].ty);
+                        let tok_align = AlignmentAtom::alignment_of(this.program, &args[0].ty);
+                        let addr_align = AlignmentAtom::alignment_of(this.program, &args[1].ty);
                         let mut key_align = tok_align;
                         key_align.extend(addr_align);
-                        let mut key_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        key_vals.extend(self.lower_expr(&args[1], param_vals, locals, guard));
-                        let amt_vals = self.lower_expr(&args[2], param_vals, locals, guard);
-                        self.emit_kernel_effects_map_add(
-                            8, key_align, key_vals, 16, amt_vals, guard,
+                        let mut key_vals = this.lower_expr(&args[0], scope, guard);
+                        key_vals.extend(this.lower_expr(&args[1], scope, guard));
+                        let amt_vals = this.lower_expr(&args[2], scope, guard);
+                        Self::emit_kernel_effects_map_add_txn(
+                            txn, 8, key_align, key_vals, 16, amt_vals,
                         );
                         Vec::new()
                     }
                     LedgerOp::KernelBalance => {
-                        let tok_align = AlignmentAtom::alignment_of(self.program, &args[0].ty);
-                        let tok_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let out = self.fresh_var("balance");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let tok_align = AlignmentAtom::alignment_of(this.program, &args[0].ty);
+                        let tok_vals = this.lower_expr(&args[0], scope, guard);
+                        let (results, popeq_results) =
+                            txn.add_read(this, &Type::Uint(128), "balance");
+                        txn.push_op(ImpactVmOp::Dup { n: 2 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Static(5)],
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Static(5)],
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: tok_align.clone(),
+                                values: tok_vals.clone(),
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: tok_align.clone(),
-                                    values: tok_vals.clone(),
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Member);
-                        self.emit_impact(guard, ImpactVmOp::Branch { skip: 3 });
-                        self.emit_impact(guard, ImpactVmOp::Pop);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(16)],
-                                    values: vec![CircuitVal::Imm(0)],
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Jmp { skip: 1 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Dynamic {
-                                    alignment: tok_align,
-                                    values: tok_vals,
-                                }],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
+                        });
+                        txn.push_op(ImpactVmOp::Member);
+                        txn.push_op(ImpactVmOp::Branch { skip: 3 });
+                        txn.push_op(ImpactVmOp::Pop);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
                                 alignment: vec![AlignmentAtom::Bytes(16)],
-                                results: vec![CircuitVal::Var(out)],
+                                values: vec![CircuitVal::Imm(0)],
                             },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Jmp { skip: 1 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Dynamic {
+                                alignment: tok_align,
+                                values: tok_vals,
+                            }],
+                        });
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(16)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::KernelBalanceLessThan => {
-                        let tok_align = AlignmentAtom::alignment_of(self.program, &args[0].ty);
-                        let tok_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let amt_vals = self.lower_expr(&args[1], param_vals, locals, guard);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let tok_align = AlignmentAtom::alignment_of(this.program, &args[0].ty);
+                        let tok_vals = this.lower_expr(&args[0], scope, guard);
+                        let amt_vals = this.lower_expr(&args[1], scope, guard);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 2 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Static(5)],
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Static(5)],
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: tok_align.clone(),
+                                values: tok_vals.clone(),
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: tok_align.clone(),
-                                    values: tok_vals.clone(),
-                                },
+                        });
+                        txn.push_op(ImpactVmOp::Member);
+                        txn.push_op(ImpactVmOp::Branch { skip: 3 });
+                        txn.push_op(ImpactVmOp::Pop);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(16)],
+                                values: vec![CircuitVal::Imm(0)],
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Member);
-                        self.emit_impact(guard, ImpactVmOp::Branch { skip: 3 });
-                        self.emit_impact(guard, ImpactVmOp::Pop);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(16)],
-                                    values: vec![CircuitVal::Imm(0)],
-                                },
+                        });
+                        txn.push_op(ImpactVmOp::Jmp { skip: 1 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Dynamic {
+                                alignment: tok_align,
+                                values: tok_vals,
+                            }],
+                        });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(16)],
+                                values: amt_vals,
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Jmp { skip: 1 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Dynamic {
-                                    alignment: tok_align,
-                                    values: tok_vals,
-                                }],
-                            },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(16)],
-                                    values: amt_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Lt);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Lt);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::KernelBalanceGreaterThan => {
-                        let tok_align = AlignmentAtom::alignment_of(self.program, &args[0].ty);
-                        let tok_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let amt_vals = self.lower_expr(&args[1], param_vals, locals, guard);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let tok_align = AlignmentAtom::alignment_of(this.program, &args[0].ty);
+                        let tok_vals = this.lower_expr(&args[0], scope, guard);
+                        let amt_vals = this.lower_expr(&args[1], scope, guard);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(16)],
+                                values: amt_vals,
+                            },
                         });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(16)],
-                                    values: amt_vals,
-                                },
+                        txn.push_op(ImpactVmOp::Dup { n: 3 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Static(5)],
+                        });
+                        txn.push_op(ImpactVmOp::Dup { n: 0 });
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: tok_align.clone(),
+                                values: tok_vals.clone(),
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 3 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Static(5)],
+                        });
+                        txn.push_op(ImpactVmOp::Member);
+                        txn.push_op(ImpactVmOp::Branch { skip: 3 });
+                        txn.push_op(ImpactVmOp::Pop);
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(16)],
+                                values: vec![CircuitVal::Imm(0)],
                             },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: tok_align.clone(),
-                                    values: tok_vals.clone(),
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Member);
-                        self.emit_impact(guard, ImpactVmOp::Branch { skip: 3 });
-                        self.emit_impact(guard, ImpactVmOp::Pop);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(16)],
-                                    values: vec![CircuitVal::Imm(0)],
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Jmp { skip: 1 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Dynamic {
-                                    alignment: tok_align,
-                                    values: tok_vals,
-                                }],
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Lt);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Jmp { skip: 1 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Dynamic {
+                                alignment: tok_align,
+                                values: tok_vals,
+                            }],
+                        });
+                        txn.push_op(ImpactVmOp::Lt);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::KernelBlockTimeLessThan => {
-                        let time_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let time_vals = this.lower_expr(&args[0], scope, guard);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Dup { n: 2 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Static(2)],
                         });
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Static(2)],
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(8)],
+                                values: time_vals,
                             },
-                        );
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(8)],
-                                    values: time_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Lt);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        });
+                        txn.push_op(ImpactVmOp::Lt);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
                     LedgerOp::KernelBlockTimeGreaterThan => {
-                        let time_vals = self.lower_expr(&args[0], param_vals, locals, guard);
-                        let out = self.fresh_var("t");
-                        self.instructions.push(CircuitInstr::PublicInput {
-                            guard: pi_guard,
-                            val_t: WireType::Native,
-                            output: out,
+                        let time_vals = this.lower_expr(&args[0], scope, guard);
+                        let (results, popeq_results) = txn.add_read(this, &Type::Boolean, "t");
+                        txn.push_op(ImpactVmOp::Push {
+                            storage: false,
+                            value: ImpactStateValue::Cell {
+                                alignment: vec![AlignmentAtom::Bytes(8)],
+                                values: time_vals,
+                            },
                         });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Push {
-                                storage: false,
-                                value: ImpactStateValue::Cell {
-                                    alignment: vec![AlignmentAtom::Bytes(8)],
-                                    values: time_vals,
-                                },
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Dup { n: 3 });
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Idx {
-                                cached: true,
-                                push_path: false,
-                                path: vec![PathSegment::Static(2)],
-                            },
-                        );
-                        self.emit_impact(guard, ImpactVmOp::Lt);
-                        self.emit_impact(
-                            guard,
-                            ImpactVmOp::Popeq {
-                                cached: true,
-                                alignment: vec![AlignmentAtom::Bytes(1)],
-                                results: vec![CircuitVal::Var(out)],
-                            },
-                        );
-                        vec![CircuitVal::Var(out)]
+                        txn.push_op(ImpactVmOp::Dup { n: 3 });
+                        txn.push_op(ImpactVmOp::Idx {
+                            cached: true,
+                            push_path: false,
+                            path: vec![PathSegment::Static(2)],
+                        });
+                        txn.push_op(ImpactVmOp::Lt);
+                        txn.push_op(ImpactVmOp::Popeq {
+                            cached: true,
+                            alignment: vec![AlignmentAtom::Bytes(1)],
+                            results: popeq_results,
+                        });
+                        results
                     }
-                }
+                });
+                (out_wires, Vec::new())
             }
         }
     }
@@ -4680,203 +4628,145 @@ impl<'a> CircuitLowerer<'a> {
         }
     }
 
-    fn emit_kernel_claim_contract_call(
-        &mut self,
+    fn emit_kernel_claim_contract_call_txn(
+        txn: &mut LedgerTxnBuilder,
         addr_vals: Vec<CircuitVal>,
         ep_vals: Vec<CircuitVal>,
         comm_vals: Vec<CircuitVal>,
-        guard: &CircuitVal,
     ) {
         let mut cell_vals = addr_vals;
         cell_vals.extend(ep_vals);
         cell_vals.extend(comm_vals);
-        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Idx {
-                cached: true,
-                push_path: true,
-                path: vec![PathSegment::Static(3)],
+        txn.push_op(ImpactVmOp::Swap { n: 0 });
+        txn.push_op(ImpactVmOp::Idx {
+            cached: true,
+            push_path: true,
+            path: vec![PathSegment::Static(3)],
+        });
+        txn.push_op(ImpactVmOp::Dup { n: 0 });
+        txn.push_op(ImpactVmOp::Size);
+        txn.push_op(ImpactVmOp::Push {
+            storage: false,
+            value: ImpactStateValue::Cell {
+                alignment: vec![
+                    AlignmentAtom::Bytes(32),
+                    AlignmentAtom::Bytes(32),
+                    AlignmentAtom::Field,
+                ],
+                values: cell_vals,
             },
-        );
-        self.emit_impact(guard, ImpactVmOp::Dup { n: 0 });
-        self.emit_impact(guard, ImpactVmOp::Size);
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Push {
-                storage: false,
-                value: ImpactStateValue::Cell {
-                    alignment: vec![
-                        AlignmentAtom::Bytes(32),
-                        AlignmentAtom::Bytes(32),
-                        AlignmentAtom::Field,
-                    ],
-                    values: cell_vals,
-                },
-            },
-        );
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Concat {
-                cached: true,
-                n: 160,
-            },
-        );
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Push {
-                storage: false,
-                value: ImpactStateValue::Null,
-            },
-        );
-        self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 2 });
-        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
+        });
+        txn.push_op(ImpactVmOp::Concat {
+            cached: true,
+            n: 160,
+        });
+        txn.push_op(ImpactVmOp::Push {
+            storage: false,
+            value: ImpactStateValue::Null,
+        });
+        txn.push_op(ImpactVmOp::Ins { cached: true, n: 2 });
+        txn.push_op(ImpactVmOp::Swap { n: 0 });
     }
 
-    fn emit_kernel_effects_map_add(
-        &mut self,
+    fn emit_kernel_effects_map_add_txn(
+        txn: &mut LedgerTxnBuilder,
         effects_slot: u32,
         key_align: Vec<AlignmentAtom>,
         key_vals: Vec<CircuitVal>,
         amt_bytes: u32,
         amt_vals: Vec<CircuitVal>,
-        guard: &CircuitVal,
     ) {
-        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Idx {
-                cached: true,
-                push_path: true,
-                path: vec![PathSegment::Static(effects_slot)],
-            },
-        );
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Push {
-                storage: false,
-                value: ImpactStateValue::Cell {
-                    alignment: key_align,
-                    values: key_vals,
-                },
-            },
-        );
-        self.emit_impact(guard, ImpactVmOp::Dup { n: 1 });
-        self.emit_impact(guard, ImpactVmOp::Dup { n: 1 });
-        self.emit_impact(guard, ImpactVmOp::Member);
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Push {
-                storage: false,
-                value: ImpactStateValue::Cell {
-                    alignment: vec![AlignmentAtom::Bytes(amt_bytes)],
-                    values: amt_vals,
-                },
-            },
-        );
-        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-        self.emit_impact(guard, ImpactVmOp::Neg);
-        self.emit_impact(guard, ImpactVmOp::Branch { skip: 4 });
-        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-        self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Idx {
-                cached: true,
-                push_path: false,
-                path: vec![PathSegment::Stack],
-            },
-        );
-        self.emit_impact(guard, ImpactVmOp::Add);
-        self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 2 });
-        self.emit_impact(guard, ImpactVmOp::Swap { n: 0 });
-    }
-
-    fn emit_impact(&mut self, guard: &CircuitVal, op: ImpactVmOp) {
-        self.instructions.push(CircuitInstr::Impact {
-            guard: guard.clone(),
-            op,
+        txn.push_op(ImpactVmOp::Swap { n: 0 });
+        txn.push_op(ImpactVmOp::Idx {
+            cached: true,
+            push_path: true,
+            path: vec![PathSegment::Static(effects_slot)],
         });
+        txn.push_op(ImpactVmOp::Push {
+            storage: false,
+            value: ImpactStateValue::Cell {
+                alignment: key_align,
+                values: key_vals,
+            },
+        });
+        txn.push_op(ImpactVmOp::Dup { n: 1 });
+        txn.push_op(ImpactVmOp::Dup { n: 1 });
+        txn.push_op(ImpactVmOp::Member);
+        txn.push_op(ImpactVmOp::Push {
+            storage: false,
+            value: ImpactStateValue::Cell {
+                alignment: vec![AlignmentAtom::Bytes(amt_bytes)],
+                values: amt_vals,
+            },
+        });
+        txn.push_op(ImpactVmOp::Swap { n: 0 });
+        txn.push_op(ImpactVmOp::Neg);
+        txn.push_op(ImpactVmOp::Branch { skip: 4 });
+        txn.push_op(ImpactVmOp::Dup { n: 2 });
+        txn.push_op(ImpactVmOp::Dup { n: 2 });
+        txn.push_op(ImpactVmOp::Idx {
+            cached: true,
+            push_path: false,
+            path: vec![PathSegment::Stack],
+        });
+        txn.push_op(ImpactVmOp::Add);
+        txn.push_op(ImpactVmOp::Ins { cached: true, n: 2 });
+        txn.push_op(ImpactVmOp::Swap { n: 0 });
     }
 
     /// Emit the standard Impact VM overwrite pattern for `Cell.write` and `<ADT>.resetToDefault`
     /// along an arbitrary static/dynamic path `full_path`.
-    fn emit_write_at_path(
-        &mut self,
+    fn emit_write_at_path_txn(
+        txn: &mut LedgerTxnBuilder,
         mut full_path: Vec<PathSegment>,
         value: ImpactStateValue,
         init_historic_root: bool,
-        guard: &CircuitVal,
     ) {
         let len = full_path.len();
         let last = full_path.pop().expect("non-empty ledger path");
         if len > 1 {
-            self.emit_impact(
-                guard,
-                ImpactVmOp::Idx {
-                    cached: false,
-                    push_path: true,
-                    path: full_path,
-                },
-            );
-        }
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Push {
-                storage: false,
-                value: last.into_cell_state_value(),
-            },
-        );
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Push {
-                storage: true,
-                value,
-            },
-        );
-        if init_historic_root {
-            self.emit_impact(
-                guard,
-                ImpactVmOp::Idx {
-                    cached: false,
-                    push_path: true,
-                    path: vec![PathSegment::Static(2)],
-                },
-            );
-            self.emit_impact(guard, ImpactVmOp::Dup { n: 2 });
-            self.emit_impact(
-                guard,
-                ImpactVmOp::Idx {
-                    cached: false,
-                    push_path: false,
-                    path: vec![PathSegment::Static(0)],
-                },
-            );
-            self.emit_impact(guard, ImpactVmOp::Root);
-            self.emit_impact(
-                guard,
-                ImpactVmOp::Push {
-                    storage: true,
-                    value: ImpactStateValue::Null,
-                },
-            );
-            self.emit_impact(guard, ImpactVmOp::Ins { cached: true, n: 2 });
-        }
-        self.emit_impact(
-            guard,
-            ImpactVmOp::Ins {
+            txn.push_op(ImpactVmOp::Idx {
                 cached: false,
-                n: 1,
-            },
-        );
+                push_path: true,
+                path: full_path,
+            });
+        }
+        txn.push_op(ImpactVmOp::Push {
+            storage: false,
+            value: last.into_cell_state_value(),
+        });
+        txn.push_op(ImpactVmOp::Push {
+            storage: true,
+            value,
+        });
+        if init_historic_root {
+            txn.push_op(ImpactVmOp::Idx {
+                cached: false,
+                push_path: true,
+                path: vec![PathSegment::Static(2)],
+            });
+            txn.push_op(ImpactVmOp::Dup { n: 2 });
+            txn.push_op(ImpactVmOp::Idx {
+                cached: false,
+                push_path: false,
+                path: vec![PathSegment::Static(0)],
+            });
+            txn.push_op(ImpactVmOp::Root);
+            txn.push_op(ImpactVmOp::Push {
+                storage: true,
+                value: ImpactStateValue::Null,
+            });
+            txn.push_op(ImpactVmOp::Ins { cached: true, n: 2 });
+        }
+        txn.push_op(ImpactVmOp::Ins {
+            cached: false,
+            n: 1,
+        });
         if len > 1 {
-            self.emit_impact(
-                guard,
-                ImpactVmOp::Ins {
-                    cached: true,
-                    n: (len - 1) as u8,
-                },
-            );
+            txn.push_op(ImpactVmOp::Ins {
+                cached: true,
+                n: (len - 1) as u8,
+            });
         }
     }
 }
