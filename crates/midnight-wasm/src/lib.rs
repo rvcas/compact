@@ -682,7 +682,7 @@ pub fn build_calls_tx(
         .iter()
         .map(|call| contract_call_input(&call))
         .collect::<Result<Vec<_>, _>>()?;
-    let bytes = tx::build_calls_tx(&CallsTxInput {
+    let bytes = tx::build_calls_tx(CallsTxInput {
         network_id,
         ttl_secs,
         calls,

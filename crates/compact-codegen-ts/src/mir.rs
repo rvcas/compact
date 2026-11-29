@@ -46,54 +46,40 @@ fn host_name(h: HostVar) -> String {
     format!("__h{}", h.id)
 }
 
-/// Runtime codec name for typed wires that encode to several natives.
-fn native_encoding_codec(wt: WireType) -> Option<&'static str> {
+/// Runtime `CompactType*` codec for a typed wire.
+pub(crate) fn wire_codec(wt: WireType) -> &'static str {
     match wt {
-        WireType::Native | WireType::JubjubScalar => None,
-        WireType::JubjubPoint => Some("CompactTypeJubjubPoint"),
-        WireType::Secp256k1Point => Some("CompactTypeSecp256k1Point"),
-        WireType::Secp256r1Point => Some("CompactTypeSecp256r1Point"),
-        WireType::Curve25519Point => Some("CompactTypeCurve25519Point"),
-        WireType::Secp256k1Base
-        | WireType::Secp256k1Scalar
-        | WireType::Secp256r1Base
-        | WireType::Secp256r1Scalar
-        | WireType::Curve25519Base
-        | WireType::Curve25519Scalar => foreign_field_codec(wt),
+        WireType::Native | WireType::JubjubScalar => "CompactTypeField",
+        WireType::JubjubPoint => "CompactTypeJubjubPoint",
+        WireType::Secp256k1Point => "CompactTypeSecp256k1Point",
+        WireType::Secp256r1Point => "CompactTypeSecp256r1Point",
+        WireType::Curve25519Point => "CompactTypeCurve25519Point",
+        WireType::Secp256k1Base => "CompactTypeSecp256k1Base",
+        WireType::Secp256k1Scalar => "CompactTypeSecp256k1Scalar",
+        WireType::Secp256r1Base => "CompactTypeSecp256r1Base",
+        WireType::Secp256r1Scalar => "CompactTypeSecp256r1Scalar",
+        WireType::Curve25519Base => "CompactTypeCurve25519Base",
+        WireType::Curve25519Scalar => "CompactTypeCurve25519Scalar",
     }
+}
+
+/// Codec for typed wires that encode to several natives.
+fn native_encoding_codec(wt: WireType) -> Option<&'static str> {
+    (wt.encoded_native_count() > 1).then(|| wire_codec(wt))
 }
 
 /// Runtime `CompactTypeForeignField` (codec plus modular arithmetic) for a foreign-field wire type.
 fn foreign_field_codec(wt: WireType) -> Option<&'static str> {
-    match wt {
-        WireType::Secp256k1Base => Some("CompactTypeSecp256k1Base"),
-        WireType::Secp256k1Scalar => Some("CompactTypeSecp256k1Scalar"),
-        WireType::Secp256r1Base => Some("CompactTypeSecp256r1Base"),
-        WireType::Secp256r1Scalar => Some("CompactTypeSecp256r1Scalar"),
-        WireType::Curve25519Base => Some("CompactTypeCurve25519Base"),
-        WireType::Curve25519Scalar => Some("CompactTypeCurve25519Scalar"),
-        _ => None,
-    }
-}
-
-/// Coordinate wire type of a point wire type (`IntoCoordinates` outputs).
-fn coordinate_wire_type(point: WireType) -> WireType {
-    match point {
-        WireType::Secp256k1Point => WireType::Secp256k1Base,
-        WireType::Secp256r1Point => WireType::Secp256r1Base,
-        WireType::Curve25519Point => WireType::Curve25519Base,
-        _ => WireType::Native,
-    }
-}
-
-fn is_point_wire_type(wt: WireType) -> bool {
     matches!(
         wt,
-        WireType::JubjubPoint
-            | WireType::Secp256k1Point
-            | WireType::Secp256r1Point
-            | WireType::Curve25519Point
+        WireType::Secp256k1Base
+            | WireType::Secp256k1Scalar
+            | WireType::Secp256r1Base
+            | WireType::Secp256r1Scalar
+            | WireType::Curve25519Base
+            | WireType::Curve25519Scalar
     )
+    .then(|| wire_codec(wt))
 }
 
 fn val_wire_type(v: &CircuitVal, wire_types: &HashMap<u32, WireType>) -> WireType {
@@ -219,13 +205,13 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     declared_vars.insert(output.id);
                     let wt = binary_wire_type(a, b, &wire_types);
                     wire_types.insert(output.id, wt);
-                    let expr = if is_point_wire_type(wt) {
+                    let expr = if wt.is_point() {
                         let mut args = ArenaVec::with_capacity_in(2, self);
                         args.push(Argument::from(self.mir_val(a)));
                         args.push(Argument::from(self.mir_val(b)));
                         self.expr_call(SPAN, self.rt_member("ecAdd"), args)
                     } else if let Some(field) = foreign_field_codec(wt) {
-                        self.foreign_field_op(field, "add", &[a, b])
+                        self.rt_codec_call(field, "add", &[a, b])
                     } else {
                         let sum = self.bin_expr(
                             BinaryOperator::Addition,
@@ -245,7 +231,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     let wt = binary_wire_type(a, b, &wire_types);
                     wire_types.insert(output.id, wt);
                     let expr = if let Some(field) = foreign_field_codec(wt) {
-                        self.foreign_field_op(field, "mul", &[a, b])
+                        self.rt_codec_call(field, "mul", &[a, b])
                     } else {
                         let prod = self.bin_expr(
                             BinaryOperator::Multiplication,
@@ -264,12 +250,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     declared_vars.insert(output.id);
                     let wt = val_wire_type(a, &wire_types);
                     wire_types.insert(output.id, wt);
-                    let expr = if is_point_wire_type(wt) {
+                    let expr = if wt.is_point() {
                         let mut args = ArenaVec::with_capacity_in(1, self);
                         args.push(Argument::from(self.mir_val(a)));
                         self.expr_call(SPAN, self.rt_member("ecNeg"), args)
                     } else if let Some(field) = foreign_field_codec(wt) {
-                        self.foreign_field_op(field, "neg", &[a])
+                        self.rt_codec_call(field, "neg", &[a])
                     } else {
                         let av = self.mir_val(a);
                         let is_zero = self.bin_expr(
@@ -297,7 +283,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     let wt = val_wire_type(a, &wire_types);
                     wire_types.insert(output.id, wt);
                     let expr = if let Some(field) = foreign_field_codec(wt) {
-                        self.foreign_field_op(field, "inv", &[a])
+                        self.rt_codec_call(field, "inv", &[a])
                     } else {
                         let mut args = ArenaVec::with_capacity_in(1, self);
                         args.push(Argument::from(self.mir_val(a)));
@@ -728,7 +714,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 CircuitInstr::IntoCoordinates { point, x, y } => {
                     declared_vars.insert(x.id);
                     declared_vars.insert(y.id);
-                    let coord_wt = coordinate_wire_type(val_wire_type(point, &wire_types));
+                    let coord_wt = val_wire_type(point, &wire_types).coordinate();
                     wire_types.insert(x.id, coord_wt);
                     wire_types.insert(y.id, coord_wt);
                     let mut xargs = ArenaVec::with_capacity_in(1, self);
@@ -759,15 +745,9 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     match native_encoding_codec(val_wire_type(input, &wire_types)) {
                         Some(codec) => {
                             let enc_name = format!("__enc_{}", outputs[0].id);
-                            let mut args = ArenaVec::with_capacity_in(1, self);
-                            args.push(Argument::from(self.mir_val(input)));
                             stmts.push(self.const_stmt(
                                 &enc_name,
-                                self.expr_call(
-                                    SPAN,
-                                    self.expr_member(SPAN, self.rt_member(codec), "toNatives"),
-                                    args,
-                                ),
+                                self.rt_codec_call(codec, "toNatives", &[input]),
                             ));
                             for (idx, o) in outputs.iter().enumerate() {
                                 declared_vars.insert(o.id);
@@ -900,15 +880,15 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         )
     }
 
-    /// `__compactRuntime.<field>.<op>(operands...)`: foreign-field arithmetic modulo its modulus.
-    fn foreign_field_op(&self, field: &str, op: &str, operands: &[&CircuitVal]) -> Expression<'a> {
+    /// `__compactRuntime.<codec>.<method>(operands...)`.
+    fn rt_codec_call(&self, codec: &str, method: &str, operands: &[&CircuitVal]) -> Expression<'a> {
         let mut args = ArenaVec::with_capacity_in(operands.len(), self);
         for v in operands {
             args.push(Argument::from(self.mir_val(v)));
         }
         self.expr_call(
             SPAN,
-            self.expr_member(SPAN, self.rt_member(field), op),
+            self.expr_member(SPAN, self.rt_member(codec), method),
             args,
         )
     }
@@ -1614,6 +1594,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 }
                 self.expr_call(SPAN, self.rt_member(kind.runtime_name()), call_args)
             }
+            // `callContract` resolves to `{ result, ccRand }`.
             WitnessTarget::ContractCall { method, .. } => {
                 let mut call_args = ArenaVec::with_capacity_in(2 + js_args.len(), self);
                 call_args.push(Argument::from(self.expr_ident(SPAN, "context")));
@@ -1621,19 +1602,17 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 for a in js_args {
                     call_args.push(Argument::from(a));
                 }
-                self.expr_call(SPAN, self.rt_member("callContract"), call_args)
+                Expression::new_await_expression(
+                    SPAN,
+                    self.expr_call(SPAN, self.rt_member("callContract"), call_args),
+                    self,
+                )
             }
         };
 
         let mut then_stmts = ArenaVec::new_in(self);
         let res_var = format!("__wres_{seq}");
         let is_contract_call = matches!(target, WitnessTarget::ContractCall { .. });
-        // `callContract` resolves to `{ result, ccRand }`.
-        let call_expr = if is_contract_call {
-            Expression::new_await_expression(SPAN, call_expr, self)
-        } else {
-            call_expr
-        };
         then_stmts.push(self.const_stmt(&res_var, call_expr));
         // A guarded `private_input` reads nothing when its guard is false, so record in-branch.
         // Contract-call results are recorded by the cross-contract runtime.

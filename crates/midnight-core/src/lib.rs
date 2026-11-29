@@ -21,6 +21,8 @@
 pub mod crypto;
 pub mod error;
 pub mod prover;
+#[cfg(test)]
+mod test_support;
 pub mod tx;
 pub mod vm;
 
@@ -28,14 +30,13 @@ pub use error::MidnightError;
 
 #[cfg(test)]
 mod tests {
-    use midnight_base_crypto::fab::{Aligned, AlignedValue, Value};
-    use midnight_onchain_runtime::ops::{Key, Op, expect_checked};
     use midnight_transient_crypto::curve::{EmbeddedFr, Fr};
 
     use crate::crypto;
     use crate::prover::{
         ContractProofData, build_contract_proof_preimage, check_preimage, ir_k, serialize_preimage,
     };
+    use crate::test_support::{counter_increment_bzkir, increment_ops, unit};
     use crate::vm::{query_gather, read_counter_at, state_value_array, state_value_counter};
 
     #[test]
@@ -70,15 +71,7 @@ mod tests {
         assert_eq!(read_counter_at(&initial, 0).unwrap(), 0);
 
         // 2. Run Impact VM ops mirroring `round.increment(1)` in counter.compact.
-        let ops = vec![
-            Op::Idx {
-                cached: false,
-                push_path: true,
-                path: vec![Key::Value(expect_checked(0u8))].into(),
-            },
-            Op::Addi { immediate: 1 },
-            Op::Ins { cached: true, n: 1 },
-        ];
+        let ops = increment_ops();
         let out = query_gather(&initial, [0u8; 32], None, &ops).unwrap();
         assert_eq!(read_counter_at(&out.state, 0).unwrap(), 1);
         assert!(out.gas.compute_time_ps > 0);
@@ -89,30 +82,13 @@ mod tests {
 
         // 3. Compile `examples/counter.compact` through our compiler and check the ProofPreimage
         //    against the real compiled `.bzkir` using `midnight-zkir`!
-        let src = include_str!("../../../examples/counter.compact");
-        let file =
-            compact_span::SourceFile::new(compact_span::FileId(0), "counter.compact", None, src);
-        let parsed = compact_parser::parse(&file);
-        assert!(!parsed.diagnostics.has_errors());
-        let checked = compact_sema::check(&file, &parsed.ast);
-        assert!(!checked.diagnostics.has_errors());
-        let circuits = compact_circuit::lower_to_circuits(&checked.program).circuits;
-        let inc = circuits
-            .iter()
-            .find(|c| c.name == "increment")
-            .expect("increment circuit");
-        let zkir = compact_codegen_zkir::generate_zkir(inc).unwrap();
-
-        let k = ir_k(&zkir.bzkir).unwrap();
+        let bzkir = counter_increment_bzkir();
+        let k = ir_k(&bzkir).unwrap();
         assert!((1..=14).contains(&k), "unexpected k={k}");
 
-        let empty_val = AlignedValue {
-            value: Value(vec![]),
-            alignment: <()>::alignment(),
-        };
         let preimage = build_contract_proof_preimage(&ContractProofData {
-            input: empty_val.clone(),
-            output: empty_val,
+            input: unit(),
+            output: unit(),
             private_transcript_outputs: vec![],
             public_transcript_ops: out.verified_ops,
             binding_input: Fr::from(0u64),
@@ -120,7 +96,7 @@ mod tests {
             key_location: "increment".into(),
         });
         let preimage_bytes = serialize_preimage(&preimage).unwrap();
-        let skips = check_preimage(&preimage_bytes, &zkir.bzkir).unwrap();
+        let skips = check_preimage(&preimage_bytes, &bzkir).unwrap();
         assert!(
             skips.iter().all(Option::is_none),
             "expected no skipped public inputs for counter.increment, got {skips:?}"
@@ -130,11 +106,11 @@ mod tests {
         let test_srs = crate::prover::generate_unsafe_test_params(k).unwrap();
         let prover = crate::prover::NativeProver::new();
         prover.insert_params(k, &test_srs).unwrap();
-        let (pk_bytes, vk_bytes, compiled_k) = prover.compile_keys(&zkir.bzkir).unwrap();
+        let (pk_bytes, vk_bytes, compiled_k) = prover.compile_keys(&bzkir).unwrap();
         assert_eq!(compiled_k, k);
 
         let proved = prover
-            .prove_with_material(&preimage_bytes, &pk_bytes, &zkir.bzkir, None)
+            .prove_with_material(&preimage_bytes, &pk_bytes, &bzkir, None)
             .unwrap();
         assert!(!proved.proof_bytes.is_empty());
 
@@ -172,31 +148,14 @@ mod tests {
         use crate::vm::{deserialize_state_value, serialize_state_value};
 
         // 1. Compile counter.compact -> .bzkir and offline test (pk, vk).
-        let src = include_str!("../../../examples/counter.compact");
-        let file =
-            compact_span::SourceFile::new(compact_span::FileId(0), "counter.compact", None, src);
-        let parsed = compact_parser::parse(&file);
-        assert!(!parsed.diagnostics.has_errors());
-        let checked = compact_sema::check(&file, &parsed.ast);
-        assert!(!checked.diagnostics.has_errors());
-        let circuits = compact_circuit::lower_to_circuits(&checked.program).circuits;
-        let inc = circuits
-            .iter()
-            .find(|c| c.name == "increment")
-            .expect("increment circuit");
-        let zkir = compact_codegen_zkir::generate_zkir(inc).unwrap();
-        let k = ir_k(&zkir.bzkir).unwrap();
+        let bzkir = counter_increment_bzkir();
+        let k = ir_k(&bzkir).unwrap();
         let test_srs = crate::prover::generate_unsafe_test_params(k).unwrap();
 
         let prover = NativeProver::new();
         prover.insert_params(k, &test_srs).unwrap();
-        let (pk_bytes, vk_bytes, _) = prover.compile_keys(&zkir.bzkir).unwrap();
-        prover.register_key(
-            "increment",
-            pk_bytes.clone(),
-            vk_bytes.clone(),
-            zkir.bzkir.clone(),
-        );
+        let (pk_bytes, vk_bytes, _) = prover.compile_keys(&bzkir).unwrap();
+        prover.register_key("increment", pk_bytes, vk_bytes.clone(), bzkir);
 
         // 2. Build a real sealed Midnight v9 ContractDeploy transaction & apply to LocalLedger.
         let initial_state = state_value_array(vec![state_value_counter(0)]);
@@ -224,19 +183,11 @@ mod tests {
         assert_eq!(read_counter_at(&onchain_state_0, 0).unwrap(), 0);
 
         // 3. Execute increment ops in gather mode -> build unproven ContractCall tx -> prove & seal!
-        let ops = vec![
-            Op::Idx {
-                cached: false,
-                push_path: true,
-                path: vec![Key::Value(expect_checked(0u8))].into(),
-            },
-            Op::Addi { immediate: 1 },
-            Op::Ins { cached: true, n: 1 },
-        ];
+        let ops = increment_ops();
         let gather = query_gather(&onchain_state_0, deployed.contract_address, None, &ops).unwrap();
         assert_eq!(read_counter_at(&gather.state, 0).unwrap(), 1);
 
-        let unproven_call = build_calls_tx(&CallsTxInput {
+        let unproven_call = build_calls_tx(CallsTxInput {
             network_id: "undeployed".into(),
             ttl_secs: 1_000,
             calls: vec![ContractCallInput {
@@ -245,14 +196,8 @@ mod tests {
                 contract_state_bytes: onchain_state_0_bytes,
                 verifier_key_bytes: vk_bytes,
                 verified_ops: gather.verified_ops,
-                input: AlignedValue {
-                    value: Value(vec![]),
-                    alignment: <() as Aligned>::alignment(),
-                },
-                output: AlignedValue {
-                    value: Value(vec![]),
-                    alignment: <() as Aligned>::alignment(),
-                },
+                input: unit(),
+                output: unit(),
                 private_transcript_outputs: vec![],
                 comm_comm_rand: Fr::from(42u64),
                 key_location: "increment".into(),

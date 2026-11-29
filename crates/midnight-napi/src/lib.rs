@@ -689,7 +689,7 @@ pub struct ProvenTxJs {
     pub tx_hash: Uint8Array,
 }
 
-/// One contract call of a [`build_calls_tx`] transaction.
+/// One contract call of a `buildCallsTx` transaction.
 #[napi(object)]
 pub struct ContractCallTxInputJs {
     pub contract_address: Uint8Array,
@@ -812,7 +812,7 @@ pub fn build_calls_tx(input: BuildCallsTxInputJs) -> Result<Uint8Array> {
         .into_iter()
         .map(contract_call_input)
         .collect::<Result<Vec<_>>>()?;
-    let bytes = tx::build_calls_tx(&CallsTxInput {
+    let bytes = tx::build_calls_tx(CallsTxInput {
         network_id: input.network_id,
         ttl_secs,
         calls,

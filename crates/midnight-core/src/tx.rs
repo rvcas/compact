@@ -18,7 +18,6 @@
 
 use std::borrow::Cow;
 use std::io;
-use std::ops::Deref;
 use std::sync::{Arc, RwLock};
 
 use midnight_base_crypto::fab::AlignedValue;
@@ -281,7 +280,7 @@ pub fn build_deploy_tx(
 }
 
 fn pre_partition_call(
-    call: &ContractCallInput,
+    call: ContractCallInput,
 ) -> Result<PrePartitionContractCall<InMemoryDB>, MidnightError> {
     let state_value: StateValue<InMemoryDB> =
         tagged_deserialize(&mut &call.contract_state_bytes[..])
@@ -290,25 +289,28 @@ fn pre_partition_call(
     let address = ContractAddress(HashOutput(call.contract_address));
     let pre_transcript = PreTranscript {
         context: QueryContext::new(ChargedState::new(state_value), address),
-        program: call.verified_ops.clone(),
+        program: call.verified_ops,
         // `add_calls` derives it from `input`, `output` and the rand.
         comm_comm: None,
     };
     Ok(PrePartitionContractCall {
         address,
-        entry_point: EntryPointBuf(call.entry_point.as_bytes().to_vec()),
+        entry_point: EntryPointBuf(call.entry_point.into_bytes()),
         op,
         pre_transcript,
-        private_transcript_outputs: call.private_transcript_outputs.clone(),
-        input: call.input.clone(),
-        output: call.output.clone(),
+        private_transcript_outputs: call.private_transcript_outputs,
+        input: call.input,
+        output: call.output,
         communication_commitment_rand: call.comm_comm_rand,
-        key_location: KeyLocation(Cow::Owned(call.key_location.clone())),
+        key_location: KeyLocation(Cow::Owned(call.key_location)),
     })
 }
 
 /// Set each claimed callee's `kernel.caller` the way the ledger will (calls run in pre-order).
 fn assign_callers(calls: &mut [PrePartitionContractCall<InMemoryDB>]) -> Result<(), MidnightError> {
+    if calls.len() < 2 {
+        return Ok(());
+    }
     let keys: Vec<(ContractAddress, HashOutput, Fr)> = calls
         .iter()
         .map(|call| {
@@ -334,7 +336,7 @@ fn assign_callers(calls: &mut [PrePartitionContractCall<InMemoryDB>]) -> Result<
             })?;
         let caller = PublicAddress::Contract(calls[i].address);
         for claim in run.context.effects.claimed_contract_calls.iter() {
-            let (_seq, addr, ep_hash, comm) = (*claim).deref().into_inner();
+            let (_seq, addr, ep_hash, comm) = claim.into_inner();
             if let Some(j) = keys.iter().position(|key| *key == (addr, ep_hash, comm)) {
                 calls[j].pre_transcript.context.call_context.caller = Some(caller);
             }
@@ -344,13 +346,13 @@ fn assign_callers(calls: &mut [PrePartitionContractCall<InMemoryDB>]) -> Result<
 }
 
 /// Build an unproven Midnight v9 transaction carrying every call in `input.calls` in one intent.
-pub fn build_calls_tx(input: &CallsTxInput) -> Result<Vec<u8>, MidnightError> {
+pub fn build_calls_tx(input: CallsTxInput) -> Result<Vec<u8>, MidnightError> {
     if input.calls.is_empty() {
         return Err(MidnightError::NoContractCalls);
     }
     let mut calls = input
         .calls
-        .iter()
+        .into_iter()
         .map(pre_partition_call)
         .collect::<Result<Vec<_>, _>>()?;
     assign_callers(&mut calls)?;
@@ -570,32 +572,19 @@ impl LocalLedger {
 
 #[cfg(test)]
 mod tests {
-    use midnight_base_crypto::fab::{Aligned, Value};
     use midnight_ledger_v9::structure::ContractCall;
     use midnight_onchain_runtime::ops::{Key, Op, expect_checked};
     use midnight_storage::arena::Sp;
 
     use super::*;
     use crate::prover::{MAX_TEST_PARAMS_K, downsize_test_srs, generate_unsafe_test_params, ir_k};
+    use crate::test_support::{counter_increment_bzkir, increment_ops, unit};
     use crate::vm::{
-        GatherOp, query_gather, serialize_state_value, state_value_array, state_value_counter,
+        GatherOp, deserialize_state_value, query_gather, read_counter_at, serialize_state_value,
+        state_value_array, state_value_counter,
     };
 
     const NETWORK: &str = "undeployed";
-
-    fn counter_increment_bzkir() -> Vec<u8> {
-        let src = include_str!("../../../examples/counter.compact");
-        let file =
-            compact_span::SourceFile::new(compact_span::FileId(0), "counter.compact", None, src);
-        let parsed = compact_parser::parse(&file);
-        let checked = compact_sema::check(&file, &parsed.ast);
-        let circuits = compact_circuit::lower_to_circuits(&checked.program).circuits;
-        let inc = circuits
-            .iter()
-            .find(|c| c.name == "increment")
-            .expect("increment circuit");
-        compact_codegen_zkir::generate_zkir(inc).unwrap().bzkir
-    }
 
     /// `increment`'s verifier key under a test SRS; tx building never checks it.
     fn counter_increment_vk() -> Vec<u8> {
@@ -608,28 +597,8 @@ mod tests {
         prover.compile_keys(&bzkir).unwrap().1
     }
 
-    fn unit() -> AlignedValue {
-        AlignedValue {
-            value: Value(vec![]),
-            alignment: <()>::alignment(),
-        }
-    }
-
     fn counter_state_bytes() -> Vec<u8> {
         serialize_state_value(&state_value_array(vec![state_value_counter(0)])).unwrap()
-    }
-
-    fn increment_ops<M: midnight_onchain_runtime::result_mode::ResultMode<InMemoryDB>>()
-    -> Vec<Op<M, InMemoryDB>> {
-        vec![
-            Op::Idx {
-                cached: false,
-                push_path: true,
-                path: vec![Key::Value(expect_checked(0u8))].into(),
-            },
-            Op::Addi { immediate: 1 },
-            Op::Ins { cached: true, n: 1 },
-        ]
     }
 
     /// `kernel.claimContractCall(address, ep_hash, comm)` as `compact-circuit` emits it.
@@ -697,8 +666,7 @@ mod tests {
                 t.effects
                     .claimed_contract_calls
                     .iter()
-                    .map(|claim| (*claim).deref().into_inner())
-                    .collect::<Vec<_>>()
+                    .map(|claim| claim.into_inner())
             })
             .collect()
     }
@@ -716,7 +684,7 @@ mod tests {
 
     #[test]
     fn build_calls_tx_rejects_empty_calls() {
-        let err = build_calls_tx(&CallsTxInput {
+        let err = build_calls_tx(CallsTxInput {
             network_id: NETWORK.into(),
             ttl_secs: 1_000,
             calls: vec![],
@@ -726,22 +694,20 @@ mod tests {
     }
 
     #[test]
-    fn build_calls_tx_single_call_and_root_with_callee() {
+    fn build_calls_tx_single_call() {
         let vk = counter_increment_vk();
         let ledger = LocalLedger::new(NETWORK);
-        let caller_address = deploy(&ledger, "swap", &vk);
         let callee_address = deploy(&ledger, "transfer", &vk);
 
-        // Single call: same shape as the former single-call builder.
         let single_rand = Fr::from(42u64);
-        let single = build_calls_tx(&CallsTxInput {
+        let single = build_calls_tx(CallsTxInput {
             network_id: NETWORK.into(),
             ttl_secs: 1_000,
             calls: vec![ContractCallInput {
                 contract_address: callee_address,
                 entry_point: "transfer".into(),
                 contract_state_bytes: counter_state_bytes(),
-                verifier_key_bytes: vk.clone(),
+                verifier_key_bytes: vk,
                 verified_ops: increment_ops(),
                 input: unit(),
                 output: unit(),
@@ -759,6 +725,14 @@ mod tests {
             communication_commitment(unit(), unit(), single_rand)
         );
         well_formed(&ledger, &single_tx);
+    }
+
+    #[test]
+    fn build_calls_tx_root_with_callee() {
+        let vk = counter_increment_vk();
+        let ledger = LocalLedger::new(NETWORK);
+        let caller_address = deploy(&ledger, "swap", &vk);
+        let callee_address = deploy(&ledger, "transfer", &vk);
 
         // Root caller claiming one callee that reads `kernel.caller`.
         let callee_input = AlignedValue::from(7u64);
@@ -767,7 +741,7 @@ mod tests {
         let callee_ep = EntryPointBuf(b"transfer".to_vec()).ep_hash();
         let comm =
             communication_commitment(callee_input.clone(), callee_output.clone(), callee_rand);
-        let caller_state = crate::vm::deserialize_state_value(&counter_state_bytes()).unwrap();
+        let caller_state = deserialize_state_value(&counter_state_bytes()).unwrap();
         let caller_ops = claim_contract_call_ops(callee_address, callee_ep, comm);
         let caller_run = query_gather(&caller_state, caller_address, None, &caller_ops).unwrap();
 
@@ -799,7 +773,7 @@ mod tests {
         );
         let callee_ops = callee_run.verified_ops;
 
-        let multi = build_calls_tx(&CallsTxInput {
+        let multi = build_calls_tx(CallsTxInput {
             network_id: NETWORK.into(),
             ttl_secs: 1_000,
             calls: vec![
@@ -890,13 +864,13 @@ mod tests {
         let address = deploy(&ledger, "increment", &vk);
         let state_0 = ledger.contract_state_bytes(address).unwrap().unwrap();
         let gather = query_gather(
-            &crate::vm::deserialize_state_value(&state_0).unwrap(),
+            &deserialize_state_value(&state_0).unwrap(),
             address,
             None,
             &increment_ops(),
         )
         .unwrap();
-        let unproven = build_calls_tx(&CallsTxInput {
+        let unproven = build_calls_tx(CallsTxInput {
             network_id: NETWORK.into(),
             ttl_secs: 1_000,
             calls: vec![ContractCallInput {
@@ -952,8 +926,7 @@ mod tests {
         assert_eq!(res.status, LocalTxStatus::Succeed, "{res:?}");
         let state_1 = ledger.contract_state_bytes(address).unwrap().unwrap();
         assert_eq!(
-            crate::vm::read_counter_at(&crate::vm::deserialize_state_value(&state_1).unwrap(), 0)
-                .unwrap(),
+            read_counter_at(&deserialize_state_value(&state_1).unwrap(), 0).unwrap(),
             1
         );
     }

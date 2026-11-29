@@ -19,8 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use compact_hir::{
-    Circuit, CurveFieldKind, CurveKind, EnumDecl, LedgerAdt, NewTypeDecl, Program as HirProgram,
-    StructDecl, Type,
+    Circuit, CurveKind, EnumDecl, LedgerAdt, NewTypeDecl, Program as HirProgram, StructDecl, Type,
 };
 use compact_span::Span as CompactSpan;
 use oxc_allocator::{Allocator, ArenaVec, GetAllocator};
@@ -223,6 +222,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let type_arguments =
             type_args.map(|params| TSTypeParameterInstantiation::boxed(SPAN, params, self));
         TSType::new_ts_type_reference(SPAN, type_name, type_arguments, self)
+    }
+
+    fn ts_promise(&self, inner: TSType<'a>) -> TSType<'a> {
+        let mut args = ArenaVec::with_capacity_in(1, self);
+        args.push(inner);
+        self.ts_type_ref("Promise", Some(args))
     }
 
     fn ts_runtime_type(
@@ -910,13 +915,6 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         )
     }
 
-    /// Circuits and `initialState` are async so cross-contract calls can await.
-    fn ts_promise(&self, inner: TSType<'a>) -> TSType<'a> {
-        let mut args = ArenaVec::with_capacity_in(1, self);
-        args.push(inner);
-        self.ts_type_ref("Promise", Some(args))
-    }
-
     fn ts_method_sig(
         &self,
         name: &str,
@@ -1343,10 +1341,10 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             )
         };
         match self.input.program.underlying_type(ty) {
-            Type::Field | Type::CurveField(CurveFieldKind::JubjubScalar) => {
-                rt_prop("CompactTypeField")
-            }
-            Type::CurveField(field) => rt_prop(&format!("CompactType{}", field.type_name())),
+            Type::Field => rt_prop("CompactTypeField"),
+            Type::CurveField(field) => rt_prop(mir::wire_codec(
+                compact_circuit::WireType::from_field(*field),
+            )),
             Type::Boolean => rt_prop("CompactTypeBoolean"),
             Type::Enum(_) => rt_prop("CompactTypeEnum"),
             Type::Uint(bits) => {
@@ -1377,7 +1375,9 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 new_rt("CompactTypeBytes", args)
             }
             Type::Contract(_) => rt_prop("CompactTypeContract"),
-            Type::CurvePoint(curve) => rt_prop(&format!("CompactType{}", curve.point_type_name())),
+            Type::CurvePoint(curve) => rt_prop(mir::wire_codec(
+                compact_circuit::WireType::from_point(*curve),
+            )),
             Type::Opaque(ts_ty) => {
                 if ts_ty == "string" {
                     rt_prop("CompactTypeOpaqueString")

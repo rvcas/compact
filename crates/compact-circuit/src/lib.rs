@@ -125,6 +125,23 @@ impl WireType {
             Self::Secp256k1Point | Self::Secp256r1Point => 5,
         }
     }
+
+    pub fn is_point(self) -> bool {
+        matches!(
+            self,
+            Self::JubjubPoint | Self::Secp256k1Point | Self::Secp256r1Point | Self::Curve25519Point
+        )
+    }
+
+    /// Wire type of a point's coordinates (`IntoCoordinates` outputs).
+    pub fn coordinate(self) -> Self {
+        match self {
+            Self::Secp256k1Point => Self::Secp256k1Base,
+            Self::Secp256r1Point => Self::Secp256r1Base,
+            Self::Curve25519Point => Self::Curve25519Base,
+            _ => Self::Native,
+        }
+    }
 }
 
 /// Alignment atom for Impact VM cell encoding and hash gates.
@@ -335,14 +352,7 @@ fn foreign_field_zero_natives(field: CurveFieldKind) -> Vec<CircuitVal> {
                 }
             }
             offset += width;
-            while le.last() == Some(&0) {
-                le.pop();
-            }
-            if le.is_empty() {
-                CircuitVal::Imm(0)
-            } else {
-                CircuitVal::ImmBytes(le)
-            }
+            le_imm(le)
         })
         .collect()
 }
@@ -361,21 +371,18 @@ fn default_encoded_native_values(program: &Program, ty: &Type) -> Vec<CircuitVal
         Type::CurvePoint(CurveKind::Jubjub) => vec![CircuitVal::Imm(0), CircuitVal::Imm(1)],
         // The identity: coordinates (0, 0) and identity flag 1.
         Type::CurvePoint(curve @ (CurveKind::Secp256k1 | CurveKind::Secp256r1)) => {
-            let base = if *curve == CurveKind::Secp256k1 {
-                CurveFieldKind::Secp256k1Base
-            } else {
-                CurveFieldKind::Secp256r1Base
-            };
-            let zero = foreign_field_zero_natives(base);
-            let mut out = zero.clone();
-            out.extend(zero);
+            let zero = default_encoded_native_values(program, &curve.coord_type());
+            let mut out = [zero.as_slice(), &zero].concat();
             out.push(CircuitVal::Imm(1));
             out
         }
         // The identity (0, 1); a coordinate of 1 shifts to 0, so it encodes as zeros.
         Type::CurvePoint(CurveKind::Curve25519) => {
             let mut out = foreign_field_zero_natives(CurveFieldKind::Curve25519Base);
-            out.extend([CircuitVal::Imm(0), CircuitVal::Imm(0)]);
+            out.resize(
+                out.len() + WireType::Curve25519Base.encoded_native_count(),
+                CircuitVal::Imm(0),
+            );
             out
         }
         Type::Vector(len, elem) => {
@@ -539,27 +546,25 @@ fn wire_constraints(program: &Program, ty: &Type) -> Vec<WireConstraint> {
     }
 }
 
+/// A little-endian immediate with trailing zero bytes dropped; all zeros become `Imm(0)`.
+fn le_imm(mut le: Vec<u8>) -> CircuitVal {
+    while le.last() == Some(&0) {
+        le.pop();
+    }
+    if le.is_empty() {
+        CircuitVal::Imm(0)
+    } else {
+        CircuitVal::ImmBytes(le)
+    }
+}
+
 /// Split a fixed-length byte slice into Compact's flattened ZKIR wire order:
 /// high remainder chunk first, then 31-byte little-endian chunks.
 fn bytes_to_wires(bytes: &[u8]) -> Vec<CircuitVal> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let mut chunks: Vec<&[u8]> = bytes.chunks(FIELD_BYTES as usize).collect();
-    chunks.reverse();
-    chunks
-        .into_iter()
-        .map(|chunk| {
-            let mut le = chunk.to_vec();
-            while le.last() == Some(&0) && le.len() > 1 {
-                le.pop();
-            }
-            if le.len() == 1 && le[0] == 0 {
-                CircuitVal::Imm(0)
-            } else {
-                CircuitVal::ImmBytes(le)
-            }
-        })
+    bytes
+        .chunks(FIELD_BYTES as usize)
+        .rev()
+        .map(|chunk| le_imm(chunk.to_vec()))
         .collect()
 }
 
