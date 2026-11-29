@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import * as native from "@rvcas/midnight-native";
 
 import type {
-  BuildCallTxInput,
+  BuildCallsTxInput,
   BuildPreimageInput,
   BuiltDeployTx,
   CompiledKeys,
@@ -44,6 +44,7 @@ import {
   fetchBytesFromUrl,
   isZkConfigProvider,
   resolveParamsFetcher,
+  type KeyRegistration,
   type ProverHandle,
   type ProverOptions,
   type ProverSource,
@@ -89,6 +90,13 @@ export const nativeEngine: MidnightEngine = {
   sampleCommCommRand(): Uint8Array {
     return native.sampleCommCommRand();
   },
+  communicationCommitment(
+    inputJson: string | undefined,
+    outputJson: string | undefined,
+    commCommRand: Uint8Array,
+  ): Uint8Array {
+    return native.communicationCommitment(inputJson, outputJson, commCommRand);
+  },
   sampleSigningKey(): Uint8Array {
     return native.sampleSigningKey();
   },
@@ -113,8 +121,13 @@ export const nativeEngine: MidnightEngine = {
   readCounterAtBytes(stateBytes: Uint8Array, index: number): bigint {
     return native.readCounterAtBytes(stateBytes, index);
   },
-  queryGatherJson(stateBytes: Uint8Array, address: Uint8Array, opsJson: string): VmQueryResult {
-    return native.queryGatherJson(stateBytes, address, opsJson);
+  queryGatherJson(
+    stateBytes: Uint8Array,
+    address: Uint8Array,
+    opsJson: string,
+    caller?: Uint8Array,
+  ): VmQueryResult {
+    return native.queryGatherJson(stateBytes, address, opsJson, caller);
   },
   irK(irBytes: Uint8Array): number {
     return native.irK(irBytes);
@@ -150,8 +163,8 @@ export const nativeEngine: MidnightEngine = {
   ): BuiltDeployTx {
     return native.buildDeployTx(networkId, initialStateBytes, operations, ttlSecs);
   },
-  buildCallTx(input: BuildCallTxInput): Uint8Array {
-    return native.buildCallTx(input);
+  buildCallsTx(input: BuildCallsTxInput): Uint8Array {
+    return native.buildCallsTx({ ...input, calls: [...input.calls] });
   },
   txHash(sealedTxBytes: Uint8Array): Uint8Array {
     return native.txHash(sealedTxBytes);
@@ -318,13 +331,15 @@ export function createNativeProver(
       return material.verifierKey;
     },
 
+    getKeyMaterial: resolveMaterial,
+
     async proveTx(
       unprovenTxBytes: Uint8Array,
-      circuitIds: readonly string[] = [],
+      keys: readonly KeyRegistration[] = [],
     ): Promise<ProvenTx> {
-      for (const id of circuitIds) {
-        const mat = await resolveMaterial(id);
-        handle.registerKey(id, mat.proverKey, mat.verifierKey, mat.ir);
+      for (const { keyLocation, material } of keys) {
+        await ensureParams(native.irK(material.ir));
+        handle.registerKey(keyLocation, material.proverKey, material.verifierKey, material.ir);
       }
       return handle.proveTx(unprovenTxBytes);
     },

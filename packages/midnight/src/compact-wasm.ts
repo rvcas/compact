@@ -40,6 +40,7 @@ import {
   type CircuitContext,
   type ConstructorContext,
   type ConstructorResult,
+  type ContractResolver,
   type JubjubPoint,
   type MerkleTreeDigest,
   type MerkleTreePath,
@@ -67,7 +68,10 @@ export {
   assert,
   bigIntToLeBytes,
   buildProofPreimage,
+  callContract,
   callWitness,
+  ContractCallError,
+  contractCallTrace,
   constructJubjubPoint,
   convertBigintToBytes,
   convertBytesToField,
@@ -119,7 +123,14 @@ export {
   type AlignmentAtom,
   type AlignmentSegment,
   type CircuitContext,
+  type CalleeContractClass,
   type CircuitResults,
+  type ContractCallFailure,
+  type ContractCallNode,
+  type ContractCallRecord,
+  type ContractResolver,
+  type CrossContractSession,
+  type ResolvedCallee,
   type CompactType,
   type ConstructorContext,
   type ConstructorResult,
@@ -171,6 +182,7 @@ export function createCircuitContext<PS>(options: {
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
+  contracts?: ContractResolver;
 }): CircuitContext<PS> {
   return baseCreateCircuitContext({
     ...options,

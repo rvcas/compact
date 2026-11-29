@@ -23,20 +23,25 @@ import { wasmEngine } from "./wasm.js";
 import {
   createContractSimulator as baseCreateContractSimulator,
   createLocalNetwork as baseCreateLocalNetwork,
+  createSimulatedContracts,
   type CompiledContract,
   type ContractSimulator,
   type LocalNetwork,
   type LocalNetworkOptions,
+  type SimulatedContracts,
   type SimulationCallResult,
 } from "./testing.js";
 import type { CircuitContext, CircuitResults, StateValue } from "./compact.js";
 import type { MidnightEngine } from "./engine.js";
+
+export { createSimulatedContracts };
 
 export type {
   CompiledContract,
   ContractSimulator,
   LocalNetwork,
   LocalNetworkOptions,
+  SimulatedContracts,
   SimulationCallResult,
 };
 
@@ -63,6 +68,7 @@ export function createContractSimulator<
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
+  contracts?: SimulatedContracts;
 }): Promise<ContractSimulator<PS, L, C>> {
   return baseCreateContractSimulator({ ...options, engine: options.engine ?? wasmEngine });
 }

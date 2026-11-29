@@ -35,13 +35,16 @@ import {
 import { ecAdd, ecMulGenerator, type JubjubPoint } from "../../src/compact-node.js";
 import { createFsZkConfigProvider } from "../../src/node.js";
 import type { ArtifactManifest, ProverHandle } from "../../src/providers.js";
+import { bytesToHex } from "../../src/providers.js";
 import {
   createContractSimulator as createNodeSimulator,
   createLocalNetwork as createNodeLocalNetwork,
+  createSimulatedContracts as createNodeSimulatedContracts,
 } from "../../src/testing-node.js";
 import {
   createContractSimulator as createWasmSimulator,
   createLocalNetwork as createWasmLocalNetwork,
+  createSimulatedContracts as createWasmSimulatedContracts,
 } from "../../src/testing-wasm.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -53,6 +56,7 @@ const RUNTIME_TARGETS = [
     label: "node",
     bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-node.mjs")).href,
     createSimulator: createNodeSimulator,
+    createSimulatedContracts: createNodeSimulatedContracts,
     createProver: createNodeUnifiedProver,
     makeProver: (mod: { artifacts: ArtifactManifest }) =>
       createNodeUnifiedProver(mod, { unsafeTestParams: true }),
@@ -61,6 +65,7 @@ const RUNTIME_TARGETS = [
     label: "wasm",
     bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-wasm.mjs")).href,
     createSimulator: createWasmSimulator,
+    createSimulatedContracts: createWasmSimulatedContracts,
     createProver: createWasmUnifiedProver,
     makeProver: (_mod: { artifacts: ArtifactManifest }, outDir: string) =>
       createWasmUnifiedProver(createFsZkConfigProvider(outDir), {
@@ -106,10 +111,61 @@ async function expectProves(
   preimageBytes: Uint8Array,
   circuitId: string,
 ): Promise<void> {
-  const skips = await prover.check(preimageBytes, circuitId);
-  expect(skips.every((s) => s === null)).toBe(true);
+  // `check` throws on any witness or transcript mismatch; non-null entries only mark guarded
+  // public-transcript segments a branch skipped.
+  await prover.check(preimageBytes, circuitId);
   const proved = await prover.prove(preimageBytes, circuitId);
   expect(await prover.verify(proved.proofBytes, circuitId, proved.publicInputs)).toBe(true);
+}
+
+/** The ledger view of examples/dex/fungible_token.compact. */
+type TokenLedger = {
+  readonly balances: {
+    member(owner: Uint8Array): boolean;
+    lookup(owner: Uint8Array): bigint;
+  };
+};
+
+/** A compiled module of one of the examples/dex contracts. */
+type DexExampleModule<L> = {
+  Contract: new (witnesses: Record<string, never>) => any;
+  ledger: (state: any) => L;
+  artifacts: ArtifactManifest;
+};
+
+function padded32(text: string): Uint8Array {
+  const bytes = new Uint8Array(32);
+  bytes.set(new TextEncoder().encode(text));
+  return bytes;
+}
+
+const TRADER = padded32("trader");
+const FEE = padded32("fee");
+const SUPPLY = 1_000_000n;
+const A_FOR_B = { amountIn: 10_000n, amountOut: 9_700n, fee: 30n };
+const B_FOR_A = { amountIn: 5_000n, amountOut: 4_850n, fee: 15n };
+
+function balanceOf(ledger: TokenLedger, owner: Uint8Array): bigint {
+  return ledger.balances.member(owner) ? ledger.balances.lookup(owner) : 0n;
+}
+
+/**
+ * Assert both token ledgers after seeding the DEX with all of token_b and swapping a-for-b then
+ * b-for-a (`swaps` = how many of those two swaps ran).
+ */
+function expectDexBalances(
+  tokenA: TokenLedger,
+  tokenB: TokenLedger,
+  dex: Uint8Array,
+  swaps: 1 | 2,
+): void {
+  const back = swaps === 2 ? B_FOR_A : { amountIn: 0n, amountOut: 0n, fee: 0n };
+  expect(balanceOf(tokenA, TRADER)).toBe(SUPPLY - A_FOR_B.amountIn + back.amountOut);
+  expect(balanceOf(tokenA, dex)).toBe(A_FOR_B.amountIn - back.amountOut - back.fee);
+  expect(balanceOf(tokenA, FEE)).toBe(back.fee);
+  expect(balanceOf(tokenB, TRADER)).toBe(A_FOR_B.amountOut - back.amountIn);
+  expect(balanceOf(tokenB, dex)).toBe(SUPPLY - A_FOR_B.amountOut - A_FOR_B.fee + back.amountIn);
+  expect(balanceOf(tokenB, FEE)).toBe(A_FOR_B.fee);
 }
 
 function compileContract(sourceRelPath: string, outDir: string, runtimeSpecifier: string): void {
@@ -508,6 +564,139 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   }, 300_000);
+
+  test("swaps between two token contracts through cross-contract calls in the simulator and proves the DEX call (examples/dex) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-dex-sim-"));
+    try {
+      for (const target of RUNTIME_TARGETS) {
+        const tokenOut = join(tmpRoot, target.label, "token");
+        const dexOut = join(tmpRoot, target.label, "dex");
+        compileContract("examples/dex/fungible_token.compact", tokenOut, target.bundleUrl);
+        compileContract("examples/dex/dex.compact", dexOut, target.bundleUrl);
+        const token = (await import(
+          pathToFileURL(join(tokenOut, "contract/index.js")).href
+        )) as DexExampleModule<TokenLedger>;
+        const dexModule = (await import(
+          pathToFileURL(join(dexOut, "contract/index.js")).href
+        )) as DexExampleModule<unknown>;
+
+        const addressA = new Uint8Array(32).fill(0xa1);
+        const addressB = new Uint8Array(32).fill(0xb2);
+        const addressDex = new Uint8Array(32).fill(0xd3);
+        const contracts = target.createSimulatedContracts();
+        const makeToken = (contractAddress: Uint8Array) =>
+          target.createSimulator({
+            contract: new token.Contract({}),
+            ledger: token.ledger,
+            initialPrivateState: {},
+            constructorArgs: [TRADER, SUPPLY],
+            contractAddress,
+            contracts,
+          });
+        const tokenA = await makeToken(addressA);
+        const tokenB = await makeToken(addressB);
+        const dex = await target.createSimulator({
+          contract: new dexModule.Contract({}),
+          ledger: dexModule.ledger,
+          initialPrivateState: {},
+          constructorArgs: [{ bytes: addressA }, { bytes: addressB }, FEE],
+          contractAddress: addressDex,
+          contracts,
+        });
+
+        await tokenB.call("transfer", TRADER, addressDex, SUPPLY);
+
+        const forward = await dex.call(
+          "swap",
+          true,
+          TRADER,
+          A_FOR_B.amountIn,
+          A_FOR_B.amountOut,
+          A_FOR_B.fee,
+        );
+        expect(forward.result).toBe(A_FOR_B.amountIn + A_FOR_B.amountOut + A_FOR_B.fee);
+        expect(forward.contractCalls.map((c) => [bytesToHex(c.address), c.circuitId])).toEqual([
+          [bytesToHex(addressA), "transfer"],
+          [bytesToHex(addressB), "multi_transfer"],
+        ]);
+        expectDexBalances(tokenA.getLedger(), tokenB.getLedger(), addressDex, 1);
+        // The DEX proof binds both callee results and commitment rands from its private transcript.
+        await expectProves(target.makeProver(dexModule, dexOut), forward.preimageBytes, "swap");
+
+        const reverse = await dex.call(
+          "swap",
+          false,
+          TRADER,
+          B_FOR_A.amountIn,
+          B_FOR_A.amountOut,
+          B_FOR_A.fee,
+        );
+        expect(reverse.result).toBe(B_FOR_A.amountIn + B_FOR_A.amountOut + B_FOR_A.fee);
+        expectDexBalances(tokenA.getLedger(), tokenB.getLedger(), addressDex, 2);
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 600_000);
+
+  test("swaps between two token contracts in one multi-call transaction on a real Midnight v9 LocalNetwork (examples/dex) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-dex-ledger-"));
+    try {
+      for (const t of LEDGER_TARGETS) {
+        const tokenOut = join(tmpRoot, t.label, "token");
+        const dexOut = join(tmpRoot, t.label, "dex");
+        compileContract("examples/dex/fungible_token.compact", tokenOut, t.bundleUrl);
+        compileContract("examples/dex/dex.compact", dexOut, t.bundleUrl);
+        const token = (await import(
+          pathToFileURL(join(tokenOut, "contract/index.js")).href
+        )) as DexExampleModule<TokenLedger>;
+        const dexModule = (await import(
+          pathToFileURL(join(dexOut, "contract/index.js")).href
+        )) as DexExampleModule<unknown>;
+
+        const network = t.createNetwork();
+        const deployToken = () =>
+          t.deploy(token, {
+            network,
+            prover: t.makeProver(token, tokenOut),
+            args: [TRADER, SUPPLY],
+          });
+        const tokenA = await deployToken();
+        const tokenB = await deployToken();
+        const dex = await t.deploy(dexModule, {
+          network,
+          prover: t.makeProver(dexModule, dexOut),
+          args: [{ bytes: tokenA.addressBytes }, { bytes: tokenB.addressBytes }, FEE],
+        });
+
+        const seeded = await tokenB.call.transfer(TRADER, dex.addressBytes, SUPPLY);
+        expect(seeded.finalized?.status).toBe("succeed");
+
+        const forward = await dex.call.swap(
+          true,
+          TRADER,
+          A_FOR_B.amountIn,
+          A_FOR_B.amountOut,
+          A_FOR_B.fee,
+        );
+        expect(forward.finalized?.status).toBe("succeed");
+        expect(forward.result).toBe(A_FOR_B.amountIn + A_FOR_B.amountOut + A_FOR_B.fee);
+        expectDexBalances(await tokenA.ledger(), await tokenB.ledger(), dex.addressBytes, 1);
+
+        const reverse = await dex.call.swap(
+          false,
+          TRADER,
+          B_FOR_A.amountIn,
+          B_FOR_A.amountOut,
+          B_FOR_A.fee,
+        );
+        expect(reverse.finalized?.status).toBe("succeed");
+        expectDexBalances(await tokenA.ledger(), await tokenB.ledger(), dex.addressBytes, 2);
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 600_000);
 
   test("compiles and executes examples/adt_showcase.compact (nested Maps, Counters, Lists, Sets, resetToDefault) on both Node and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-adt-"));

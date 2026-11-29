@@ -18,6 +18,7 @@
 use midnight_base_crypto::cost_model::RunningCost;
 use midnight_base_crypto::fab::AlignedValue;
 use midnight_base_crypto::hash::HashOutput;
+use midnight_coin_structure::coin::PublicAddress;
 use midnight_coin_structure::contract::ContractAddress;
 use midnight_onchain_runtime::context::QueryContext;
 use midnight_onchain_runtime::cost_model::{CostModel, INITIAL_COST_MODEL};
@@ -148,15 +149,19 @@ pub fn deserialize_state_value(bytes: &[u8]) -> Result<MemStateValue, MidnightEr
 
 /// Execute gather-mode Impact VM ops against `state` at `address`, returning the new state,
 /// gathered reads, materialized verify-mode ops, and gas cost.
+/// `caller` sets `kernel.caller` for a claimed callee, as the ledger does.
 pub fn query_gather(
     state: &MemStateValue,
     address: [u8; 32],
+    caller: Option<[u8; 32]>,
     ops: &[GatherOp],
 ) -> Result<VmQueryOutput, MidnightError> {
-    let qc = QueryContext::new(
+    let mut qc = QueryContext::new(
         ChargedState::new(state.clone()),
         ContractAddress(HashOutput(address)),
     );
+    qc.call_context.caller =
+        caller.map(|caller| PublicAddress::Contract(ContractAddress(HashOutput(caller))));
     let cost_model = initial_cost_model();
     let res = qc
         .query(ops, None, &cost_model)
@@ -190,11 +195,12 @@ pub fn query_gather(
 pub fn query_gather_json(
     state_bytes: &[u8],
     address: [u8; 32],
+    caller: Option<[u8; 32]>,
     ops_json: &str,
 ) -> Result<VmQueryOutput, MidnightError> {
     let state = deserialize_state_value(state_bytes)?;
     let ops: Vec<GatherOp> = serde_json::from_str(ops_json)?;
-    query_gather(&state, address, &ops)
+    query_gather(&state, address, caller, &ops)
 }
 
 /// Convert gather-mode ops into verify-mode ops by substituting each `Popeq` with its gathered read.
@@ -274,4 +280,60 @@ pub fn materialize_verified_ops(
         out.push(vop);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use midnight_onchain_runtime::ops::{Key, expect_checked};
+
+    use super::*;
+
+    /// `kernel.caller`'s raw read: the call-context `caller` slot (index 6) of the VM context.
+    fn read_caller_ops() -> Vec<GatherOp> {
+        vec![
+            Op::Dup { n: 2 },
+            Op::Idx {
+                cached: true,
+                push_path: false,
+                path: vec![Key::Value(expect_checked(6u8))].into(),
+            },
+            Op::Type,
+            Op::Popeq {
+                cached: true,
+                result: (),
+            },
+            Op::Dup { n: 2 },
+            Op::Idx {
+                cached: true,
+                push_path: false,
+                path: vec![Key::Value(expect_checked(6u8))].into(),
+            },
+            Op::Popeq {
+                cached: true,
+                result: (),
+            },
+        ]
+    }
+
+    #[test]
+    fn query_gather_sets_kernel_caller() {
+        let state = state_value_array(vec![state_value_counter(0)]);
+        let caller = [7u8; 32];
+
+        // With a caller the slot holds a cell (VM type tag 0) containing `Contract(caller)`.
+        let out = query_gather(&state, [1u8; 32], Some(caller), &read_caller_ops()).unwrap();
+        assert_eq!(
+            out.reads,
+            vec![
+                AlignedValue::from(0u8),
+                AlignedValue::from(PublicAddress::Contract(ContractAddress(HashOutput(caller)))),
+            ]
+        );
+
+        // Without one the slot stays null (VM type tag 1), so reading it as a cell fails.
+        let only_type = &read_caller_ops()[..4];
+        let out = query_gather(&state, [1u8; 32], None, only_type).unwrap();
+        assert_eq!(out.reads, vec![AlignedValue::from(1u8)]);
+        assert!(query_gather(&state, [1u8; 32], None, &read_caller_ops()).is_err());
+    }
 }

@@ -1,0 +1,50 @@
+// Ported from compact-end-2-end (regression/dapps/contracts/no-witness-dex).
+// Copyright (C) Midnight Foundation
+// SPDX-License-Identifier: Apache-2.0
+//
+// The token side of the no-witness-dex dapp, ported from the static no-witness-dex case in
+// LFDT-Minokawa/compact#438 (compiler/test.ss). dex.compact holds two instances of it through
+// static references. Unlike the port, a recipient missing from balances starts at zero rather
+// than failing the lookup.
+
+pragma language_version >= 0.25.0;
+
+import CompactStandardLibrary;
+
+export ledger balances: Map<Bytes<32>, Uint<64>>;
+
+constructor(initial_owner: Bytes<32>, initial_supply: Uint<64>) {
+  balances.insert(disclose(initial_owner), disclose(initial_supply));
+}
+
+circuit balance_or_zero(owner: Bytes<32>): Uint<64> {
+  return balances.member(disclose(owner)) ? balances.lookup(disclose(owner)) : 0 as Uint<64>;
+}
+
+export circuit transfer(sender: Bytes<32>, to: Bytes<32>, amount: Uint<64>): Uint<64> {
+  const from_balance = balances.lookup(disclose(sender));
+  assert(from_balance >= amount, "insufficient balance");
+  balances.insert(disclose(sender), disclose(from_balance - amount));
+  balances.insert(disclose(to), disclose((balance_or_zero(to) + amount) as Uint<64>));
+  return amount;
+}
+
+export circuit multi_transfer(
+  sender: Bytes<32>,
+  to_0: Bytes<32>,
+  amount_0: Uint<64>,
+  to_1: Bytes<32>,
+  amount_1: Uint<64>
+): Uint<64> {
+  const total = (amount_0 + amount_1) as Uint<64>;
+  const from_balance = balances.lookup(disclose(sender));
+  assert(from_balance >= total, "insufficient balance");
+  balances.insert(disclose(sender), disclose(from_balance - total));
+  balances.insert(disclose(to_0), disclose((balance_or_zero(to_0) + amount_0) as Uint<64>));
+  balances.insert(disclose(to_1), disclose((balance_or_zero(to_1) + amount_1) as Uint<64>));
+  return total;
+}
+
+export circuit balance(owner: Bytes<32>): Uint<64> {
+  return balance_or_zero(owner);
+}

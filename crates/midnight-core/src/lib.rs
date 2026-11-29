@@ -79,12 +79,12 @@ mod tests {
             Op::Addi { immediate: 1 },
             Op::Ins { cached: true, n: 1 },
         ];
-        let out = query_gather(&initial, [0u8; 32], &ops).unwrap();
+        let out = query_gather(&initial, [0u8; 32], None, &ops).unwrap();
         assert_eq!(read_counter_at(&out.state, 0).unwrap(), 1);
         assert!(out.gas.compute_time_ps > 0);
 
         // Increment a second time to verify state persistence.
-        let out2 = query_gather(&out.state, [0u8; 32], &ops).unwrap();
+        let out2 = query_gather(&out.state, [0u8; 32], None, &ops).unwrap();
         assert_eq!(read_counter_at(&out2.state, 0).unwrap(), 2);
 
         // 3. Compile `examples/counter.compact` through our compiler and check the ProofPreimage
@@ -166,8 +166,8 @@ mod tests {
     fn ledger_v9_deploy_prove_call_and_apply() {
         use crate::prover::NativeProver;
         use crate::tx::{
-            CallTxInput, LocalLedger, LocalTxStatus, build_call_tx, build_deploy_tx, prove_tx,
-            tx_hash,
+            CallsTxInput, ContractCallInput, LocalLedger, LocalTxStatus, build_calls_tx,
+            build_deploy_tx, prove_tx, tx_hash,
         };
         use crate::vm::{deserialize_state_value, serialize_state_value};
 
@@ -233,28 +233,30 @@ mod tests {
             Op::Addi { immediate: 1 },
             Op::Ins { cached: true, n: 1 },
         ];
-        let gather = query_gather(&onchain_state_0, deployed.contract_address, &ops).unwrap();
+        let gather = query_gather(&onchain_state_0, deployed.contract_address, None, &ops).unwrap();
         assert_eq!(read_counter_at(&gather.state, 0).unwrap(), 1);
 
-        let unproven_call = build_call_tx(&CallTxInput {
+        let unproven_call = build_calls_tx(&CallsTxInput {
             network_id: "undeployed".into(),
-            contract_address: deployed.contract_address,
-            entry_point: "increment".into(),
-            contract_state_bytes: onchain_state_0_bytes,
-            verifier_key_bytes: vk_bytes,
-            verified_ops: gather.verified_ops,
-            input: AlignedValue {
-                value: Value(vec![]),
-                alignment: <() as Aligned>::alignment(),
-            },
-            output: AlignedValue {
-                value: Value(vec![]),
-                alignment: <() as Aligned>::alignment(),
-            },
-            private_transcript_outputs: vec![],
-            comm_comm_rand: Fr::from(42u64),
-            key_location: "increment".into(),
             ttl_secs: 1_000,
+            calls: vec![ContractCallInput {
+                contract_address: deployed.contract_address,
+                entry_point: "increment".into(),
+                contract_state_bytes: onchain_state_0_bytes,
+                verifier_key_bytes: vk_bytes,
+                verified_ops: gather.verified_ops,
+                input: AlignedValue {
+                    value: Value(vec![]),
+                    alignment: <() as Aligned>::alignment(),
+                },
+                output: AlignedValue {
+                    value: Value(vec![]),
+                    alignment: <() as Aligned>::alignment(),
+                },
+                private_transcript_outputs: vec![],
+                comm_comm_rand: Fr::from(42u64),
+                key_location: "increment".into(),
+            }],
         })
         .unwrap();
 

@@ -26,7 +26,7 @@ use midnight_core::prover::{
     self, ContractProofData, NativeProver, ProveOutput, build_contract_proof_preimage,
     serialize_preimage,
 };
-use midnight_core::tx::{self, CallTxInput, LocalLedger};
+use midnight_core::tx::{self, CallsTxInput, ContractCallInput, LocalLedger};
 use midnight_core::vm::{
     self, VerifyOp, deserialize_state_value, empty_state_value, read_counter_at,
     serialize_state_value, state_value_array, state_value_counter,
@@ -50,6 +50,54 @@ fn set_prop(obj: &Object, key: &str, val: &JsValue) -> Result<(), JsError> {
     Reflect::set(obj, &JsValue::from_str(key), val)
         .map(|_| ())
         .map_err(|_| JsError::new(&format!("failed to set property '{key}'")))
+}
+
+fn get_prop(obj: &JsValue, key: &str) -> Result<JsValue, JsError> {
+    Reflect::get(obj, &JsValue::from_str(key))
+        .map_err(|_| JsError::new(&format!("failed to read property '{key}'")))
+}
+
+fn prop_string(obj: &JsValue, key: &str) -> Result<String, JsError> {
+    get_prop(obj, key)?
+        .as_string()
+        .ok_or_else(|| JsError::new(&format!("expected string for {key}")))
+}
+
+fn prop_opt_string(obj: &JsValue, key: &str) -> Result<Option<String>, JsError> {
+    let val = get_prop(obj, key)?;
+    if val.is_undefined() || val.is_null() {
+        return Ok(None);
+    }
+    val.as_string()
+        .map(Some)
+        .ok_or_else(|| JsError::new(&format!("expected string for {key}")))
+}
+
+fn prop_opt_bytes(obj: &JsValue, key: &str) -> Result<Option<Vec<u8>>, JsError> {
+    let val = get_prop(obj, key)?;
+    if val.is_undefined() || val.is_null() {
+        return Ok(None);
+    }
+    val.dyn_into::<Uint8Array>()
+        .map(|bytes| Some(bytes.to_vec()))
+        .map_err(|_| JsError::new(&format!("expected Uint8Array for {key}")))
+}
+
+fn prop_bytes(obj: &JsValue, key: &str) -> Result<Vec<u8>, JsError> {
+    prop_opt_bytes(obj, key)?.ok_or_else(|| JsError::new(&format!("missing {key}")))
+}
+
+/// Parse an optional `AlignedValue` JSON argument; absent means the unit value `()`.
+fn aligned_from_json(json: Option<String>, label: &str) -> Result<AlignedValue, JsError> {
+    match json {
+        Some(s) => {
+            serde_json::from_str(&s).map_err(|e| JsError::new(&format!("invalid {label}: {e}")))
+        }
+        None => Ok(AlignedValue {
+            value: Default::default(),
+            alignment: <()>::alignment(),
+        }),
+    }
 }
 
 fn make_ec_point(x: [u8; 32], y: [u8; 32]) -> Result<JsValue, JsError> {
@@ -194,6 +242,20 @@ pub fn sample_comm_comm_rand() -> Uint8Array {
     Uint8Array::from(&crypto::fr_to_le_bytes(r)[..])
 }
 
+/// The communication commitment the ledger derives from `(input, output, rand)`.
+#[wasm_bindgen(js_name = "communicationCommitment")]
+pub fn communication_commitment(
+    input_json: Option<String>,
+    output_json: Option<String>,
+    comm_comm_rand: &[u8],
+) -> Result<Uint8Array, JsError> {
+    let input = aligned_from_json(input_json, "inputJson")?;
+    let output = aligned_from_json(output_json, "outputJson")?;
+    let rand = crypto::fr_from_le_bytes(comm_comm_rand).map_err(to_js_err)?;
+    let comm = crypto::communication_commitment(input, output, rand);
+    Ok(Uint8Array::from(&crypto::fr_to_le_bytes(comm)[..]))
+}
+
 #[wasm_bindgen(js_name = "sampleSigningKey")]
 pub fn sample_signing_key() -> Result<Uint8Array, JsError> {
     let sk = crypto::sample_signing_key().map_err(to_js_err)?;
@@ -256,14 +318,17 @@ pub fn read_counter_at_bytes(state_bytes: &[u8], index: u32) -> Result<u64, JsEr
     read_counter_at(&state, index as usize).map_err(to_js_err)
 }
 
+/// Run gather-mode ops at `address`; `caller` sets `kernel.caller` for a claimed callee.
 #[wasm_bindgen(js_name = "queryGatherJson")]
 pub fn query_gather_json(
     state_bytes: &[u8],
     address: &[u8],
     ops_json: &str,
+    caller: Option<Vec<u8>>,
 ) -> Result<JsValue, JsError> {
     let addr = to_32_bytes(address, "contract address")?;
-    let out = vm::query_gather_json(state_bytes, addr, ops_json).map_err(to_js_err)?;
+    let caller = caller.map(|c| to_32_bytes(&c, "caller")).transpose()?;
+    let out = vm::query_gather_json(state_bytes, addr, caller, ops_json).map_err(to_js_err)?;
     let reads_json = serde_json::to_string(&out.reads).map_err(|e| JsError::new(&e.to_string()))?;
 
     let gas = Object::new();
@@ -583,61 +648,48 @@ pub fn build_deploy_tx(
     Ok(obj.into())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[wasm_bindgen(js_name = "buildCallTx")]
-pub fn build_call_tx(
-    network_id: String,
-    contract_address: &[u8],
-    entry_point: String,
-    contract_state_bytes: &[u8],
-    verifier_key_bytes: &[u8],
-    verified_ops_json: &str,
-    input_json: Option<String>,
-    output_json: Option<String>,
-    private_transcript_outputs_json: Option<String>,
-    comm_comm_rand: Option<Vec<u8>>,
-    key_location: String,
-    ttl_secs: u64,
-) -> Result<Uint8Array, JsError> {
-    let empty_aligned = || AlignedValue {
-        value: Default::default(),
-        alignment: <()>::alignment(),
-    };
-    let arg_in: AlignedValue = match input_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| JsError::new(&format!("invalid inputJson: {e}")))?,
-        None => empty_aligned(),
-    };
-    let arg_out: AlignedValue = match output_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| JsError::new(&format!("invalid outputJson: {e}")))?,
-        None => empty_aligned(),
-    };
-    let private_outputs: Vec<AlignedValue> = match private_transcript_outputs_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| JsError::new(&format!("invalid privateTranscriptOutputsJson: {e}")))?,
-        None => Vec::new(),
-    };
-    let verified_ops: Vec<VerifyOp> = serde_json::from_str(verified_ops_json)
+fn contract_call_input(call: &JsValue) -> Result<ContractCallInput, JsError> {
+    let private_transcript_outputs: Vec<AlignedValue> =
+        match prop_opt_string(call, "privateTranscriptOutputsJson")? {
+            Some(s) => serde_json::from_str(&s)
+                .map_err(|e| JsError::new(&format!("invalid privateTranscriptOutputsJson: {e}")))?,
+            None => Vec::new(),
+        };
+    let verified_ops: Vec<VerifyOp> = serde_json::from_str(&prop_string(call, "verifiedOpsJson")?)
         .map_err(|e| JsError::new(&format!("invalid verifiedOpsJson: {e}")))?;
-    let rand = match comm_comm_rand {
+    let comm_comm_rand = match prop_opt_bytes(call, "commCommRand")? {
         Some(b) => crypto::fr_from_le_bytes(&b).map_err(to_js_err)?,
         None => crypto::sample_communication_commitment_randomness(),
     };
-    let addr = to_32_bytes(contract_address, "contractAddress")?;
-    let bytes = tx::build_call_tx(&CallTxInput {
-        network_id,
-        contract_address: addr,
-        entry_point,
-        contract_state_bytes: contract_state_bytes.to_vec(),
-        verifier_key_bytes: verifier_key_bytes.to_vec(),
+    Ok(ContractCallInput {
+        contract_address: to_32_bytes(&prop_bytes(call, "contractAddress")?, "contractAddress")?,
+        entry_point: prop_string(call, "entryPoint")?,
+        contract_state_bytes: prop_bytes(call, "contractStateBytes")?,
+        verifier_key_bytes: prop_bytes(call, "verifierKeyBytes")?,
         verified_ops,
-        input: arg_in,
-        output: arg_out,
-        private_transcript_outputs: private_outputs,
-        comm_comm_rand: rand,
-        key_location,
+        input: aligned_from_json(prop_opt_string(call, "inputJson")?, "inputJson")?,
+        output: aligned_from_json(prop_opt_string(call, "outputJson")?, "outputJson")?,
+        private_transcript_outputs,
+        comm_comm_rand,
+        key_location: prop_string(call, "keyLocation")?,
+    })
+}
+
+/// Build an unproven transaction; `calls[0]` is the root caller, callees follow in pre-order.
+#[wasm_bindgen(js_name = "buildCallsTx")]
+pub fn build_calls_tx(
+    network_id: String,
+    ttl_secs: u64,
+    calls: Array,
+) -> Result<Uint8Array, JsError> {
+    let calls = calls
+        .iter()
+        .map(|call| contract_call_input(&call))
+        .collect::<Result<Vec<_>, _>>()?;
+    let bytes = tx::build_calls_tx(&CallsTxInput {
+        network_id,
         ttl_secs,
+        calls,
     })
     .map_err(to_js_err)?;
     Ok(Uint8Array::from(&bytes[..]))

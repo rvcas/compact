@@ -54,6 +54,9 @@ pub enum MidnightError {
     #[error("transaction error: {0}")]
     Transaction(String),
 
+    #[error("contract-call transaction requires at least one call")]
+    NoContractCalls,
+
     #[error("async runtime error: {0}")]
     Runtime(#[from] std::io::Error),
 }

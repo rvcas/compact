@@ -79,9 +79,8 @@ export interface ProvenTx {
   readonly txHash: Uint8Array;
 }
 
-/** Input parameters for building a canonical unproven Midnight v9 contract-call transaction. */
-export interface BuildCallTxInput {
-  readonly networkId: string;
+/** One contract call of a `buildCallsTx` transaction. */
+export interface ContractCallTxInput {
   readonly contractAddress: Uint8Array;
   readonly entryPoint: string;
   readonly contractStateBytes: Uint8Array;
@@ -90,9 +89,17 @@ export interface BuildCallTxInput {
   readonly inputJson?: string;
   readonly outputJson?: string;
   readonly privateTranscriptOutputsJson?: string;
+  /** Required for callees so the caller can claim them; sampled if omitted. */
   readonly commCommRand?: Uint8Array;
   readonly keyLocation: string;
+}
+
+/** Input for `buildCallsTx`. */
+export interface BuildCallsTxInput {
+  readonly networkId: string;
   readonly ttlSecs: bigint;
+  /** `calls[0]` is the root caller; callees follow in call-tree pre-order. */
+  readonly calls: readonly ContractCallTxInput[];
 }
 
 /** Result of applying a sealed transaction to an in-memory `LocalLedgerEngine`. */
@@ -130,6 +137,12 @@ export interface MidnightEngine {
   ecNeg(point: EcPoint): EcPoint;
   hashFieldsToCurve(elems: Uint8Array[]): EcPoint;
   sampleCommCommRand(): Uint8Array;
+  /** The communication commitment the ledger derives from `(input, output, rand)`. */
+  communicationCommitment(
+    inputJson: string | undefined,
+    outputJson: string | undefined,
+    commCommRand: Uint8Array,
+  ): Uint8Array;
   sampleSigningKey(): Uint8Array;
   signatureVerifyingKey(signingKey: Uint8Array): Uint8Array;
   signData(signingKey: Uint8Array, message: Uint8Array): Uint8Array;
@@ -139,7 +152,13 @@ export interface MidnightEngine {
   stateValueCounterBytes(value: bigint): Uint8Array;
   stateValueArrayBytes(items: Uint8Array[]): Uint8Array;
   readCounterAtBytes(stateBytes: Uint8Array, index: number): bigint;
-  queryGatherJson(stateBytes: Uint8Array, address: Uint8Array, opsJson: string): VmQueryResult;
+  /** `caller` sets `kernel.caller` for a claimed callee; omit for a root call. */
+  queryGatherJson(
+    stateBytes: Uint8Array,
+    address: Uint8Array,
+    opsJson: string,
+    caller?: Uint8Array,
+  ): VmQueryResult;
 
   irK(irBytes: Uint8Array): number;
   jsonIrToBinary(json: string): Uint8Array;
@@ -160,7 +179,7 @@ export interface MidnightEngine {
     operations: DeployOperation[],
     ttlSecs: bigint,
   ): BuiltDeployTx;
-  buildCallTx(input: BuildCallTxInput): Uint8Array;
+  buildCallsTx(input: BuildCallsTxInput): Uint8Array;
   txHash(sealedTxBytes: Uint8Array): Uint8Array;
   createLocalLedger(networkId: string): LocalLedgerEngine;
 }

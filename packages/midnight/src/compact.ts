@@ -51,6 +51,7 @@ import {
   type MerkleTreePathEntry,
 } from "./compact-adts.js";
 import { getDefaultEngine, type EcPoint, type GasSummary, type MidnightEngine } from "./engine.js";
+import { bytesToHex } from "./providers.js";
 
 export {
   defaultAdt,
@@ -625,6 +626,10 @@ export interface CircuitContext<PS = unknown> {
   readonly coinPublicKey?: Uint8Array;
   readonly engine: MidnightEngine;
   proofData: PartialProofData;
+  /** Calling contract; absent for a transaction's root call. */
+  readonly caller?: Uint8Array;
+  readonly crossContract?: CrossContractSession;
+  readonly contractCalls: ContractCallNode[];
 }
 
 /** Input context passed into a compiled Compact contract's `initialState`. */
@@ -673,14 +678,41 @@ export function createCircuitContext<PS>(options: {
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
+  contracts?: ContractResolver;
 }): CircuitContext<PS> {
-  const engine = options.engine ?? options.state.engine ?? getDefaultEngine();
+  const contractAddress = options.contractAddress ?? new Uint8Array(32);
+  return newCircuitContext({
+    privateState: options.privateState,
+    state: options.state,
+    contractAddress,
+    coinPublicKey: options.coinPublicKey ?? new Uint8Array(32),
+    engine: options.engine ?? options.state.engine ?? getDefaultEngine(),
+    caller: undefined,
+    crossContract: options.contracts
+      ? {
+          resolver: options.contracts,
+          active: new Set([bytesToHex(contractAddress)]),
+          callees: new Map(),
+        }
+      : undefined,
+  });
+}
+
+function newCircuitContext<PS>(options: {
+  readonly privateState: PS;
+  readonly state: StateValue;
+  readonly contractAddress: Uint8Array;
+  readonly coinPublicKey: Uint8Array;
+  readonly engine: MidnightEngine;
+  readonly caller: Uint8Array | undefined;
+  readonly crossContract: CrossContractSession | undefined;
+}): CircuitContext<PS> {
   return {
     currentPrivateState: options.privateState,
     currentState: options.state.clone(),
-    contractAddress: options.contractAddress ?? new Uint8Array(32),
-    coinPublicKey: options.coinPublicKey ?? new Uint8Array(32),
-    engine,
+    contractAddress: options.contractAddress,
+    coinPublicKey: options.coinPublicKey,
+    engine: options.engine,
     proofData: {
       privateTranscriptOutputsJson: [],
       verifiedOpsJson: [],
@@ -692,6 +724,9 @@ export function createCircuitContext<PS>(options: {
         bytesDeleted: 0n,
       },
     },
+    caller: options.caller,
+    crossContract: options.crossContract,
+    contractCalls: [],
   };
 }
 
@@ -746,6 +781,205 @@ export function callWitness<PS, R, A extends unknown[]>(
   const [nextPs, result] = witnessFn(witnessCtx, ...args);
   context.currentPrivateState = nextPs;
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Cross-contract calls
+// ---------------------------------------------------------------------------
+
+/** A compiled `Contract` class, run as a cross-contract callee with witnesses that throw. */
+export interface CalleeContractClass {
+  // oxlint-disable-next-line no-explicit-any -- SAFETY: per-contract private state and witness types.
+  new (witnesses: any): {
+    // oxlint-disable-next-line no-explicit-any -- SAFETY: per-circuit argument types.
+    readonly impureCircuits: Record<
+      string,
+      // oxlint-disable-next-line no-explicit-any -- SAFETY: per-circuit argument types.
+      (context: any, ...args: any[]) => Promise<CircuitResults<unknown, unknown>>
+    >;
+  };
+}
+
+/** A cross-contract callee: its compiled `Contract` class and its current ledger state. */
+export interface ResolvedCallee {
+  readonly contract: CalleeContractClass;
+  readonly state: StateValue;
+}
+
+/** Looks up cross-contract callees by address. */
+export interface ContractResolver {
+  resolve(address: Uint8Array): Promise<ResolvedCallee | undefined>;
+}
+
+/** One executed cross-contract call, with what a transaction needs to carry it. */
+export interface ContractCallRecord {
+  readonly address: Uint8Array;
+  readonly circuitId: string;
+  readonly caller: Uint8Array;
+  readonly initialState: StateValue;
+  readonly finalState: StateValue;
+  readonly proofData: PartialProofData;
+  /** Little-endian field element. */
+  readonly commCommRand: Uint8Array;
+}
+
+/** A cross-contract call together with the calls it made. */
+export interface ContractCallNode {
+  readonly record: ContractCallRecord;
+  readonly callees: readonly ContractCallNode[];
+}
+
+/** State shared by every circuit in one cross-contract call tree. */
+export interface CrossContractSession {
+  readonly resolver: ContractResolver;
+  /** Hex addresses currently executing; re-entry is rejected. */
+  readonly active: Set<string>;
+  readonly callees: Map<string, ResolvedCallee>;
+}
+
+/** Why a cross-contract call could not run. */
+export type ContractCallFailure =
+  | "ResolverAbsent"
+  | "UnknownContract"
+  | "UnknownCircuit"
+  | "Reentrancy"
+  | "CalleeWitness";
+
+/** Thrown when a cross-contract call cannot run (a contract or SDK setup mistake). */
+export class ContractCallError extends CompactError {
+  readonly _tag = "ContractCallError" as const;
+
+  constructor(
+    readonly reason: ContractCallFailure,
+    readonly calleeAddress: string,
+    readonly circuitId: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ContractCallError";
+  }
+}
+
+function forbiddenCalleeWitnesses(calleeAddress: string, circuitId: string): object {
+  return new Proxy(
+    {},
+    {
+      get: (_target, witnessName) => () => {
+        throw new ContractCallError(
+          "CalleeWitness",
+          calleeAddress,
+          circuitId,
+          `Cross-contract callee ${calleeAddress} called witness '${String(witnessName)}'; ` +
+            "callees cannot use witnesses",
+        );
+      },
+    },
+  );
+}
+
+function sampleFieldElement(): bigint {
+  // 512 random bits reduced mod r: bias below 2^-250.
+  const bytes = new Uint8Array(64);
+  globalThis.crypto.getRandomValues(bytes);
+  return leBytesToBigInt(bytes) % (MAX_FIELD + 1n);
+}
+
+/**
+ * Run `circuitId` on another contract (emitted for `contractRef.circuit(args)`). The callee gets
+ * its own context with `kernel.caller` set; its output and the commitment rand are appended to
+ * the caller's private transcript.
+ */
+export async function callContract<PS>(
+  context: CircuitContext<PS>,
+  circuitId: string,
+  contract: { readonly bytes: Uint8Array },
+  ...args: unknown[]
+): Promise<{ readonly result: unknown; readonly ccRand: bigint }> {
+  const address = contract.bytes;
+  const hex = bytesToHex(address);
+  const session = context.crossContract;
+  if (!session) {
+    throw new ContractCallError(
+      "ResolverAbsent",
+      hex,
+      circuitId,
+      `Cannot call ${circuitId} on contract ${hex}: no contract resolver was supplied`,
+    );
+  }
+  if (session.active.has(hex)) {
+    throw new ContractCallError(
+      "Reentrancy",
+      hex,
+      circuitId,
+      `Cannot call ${circuitId} on contract ${hex}: it is already executing`,
+    );
+  }
+  const callee = session.callees.get(hex) ?? (await session.resolver.resolve(address));
+  if (!callee) {
+    throw new ContractCallError(
+      "UnknownContract",
+      hex,
+      circuitId,
+      `Cannot call ${circuitId}: no contract is known at ${hex}`,
+    );
+  }
+  const circuit = new callee.contract(forbiddenCalleeWitnesses(hex, circuitId)).impureCircuits[
+    circuitId
+  ];
+  if (!circuit) {
+    throw new ContractCallError(
+      "UnknownCircuit",
+      hex,
+      circuitId,
+      `Contract ${hex} has no impure circuit '${circuitId}'`,
+    );
+  }
+
+  const calleeContext = newCircuitContext<Record<string, never>>({
+    privateState: {},
+    state: callee.state,
+    contractAddress: address,
+    coinPublicKey: context.coinPublicKey ?? new Uint8Array(32),
+    engine: context.engine,
+    caller: context.contractAddress,
+    crossContract: session,
+  });
+  session.active.add(hex);
+  let out: CircuitResults<unknown, unknown>;
+  try {
+    out = await circuit(calleeContext, ...args);
+  } finally {
+    session.active.delete(hex);
+  }
+
+  const finalState = calleeContext.currentState;
+  session.callees.set(hex, { contract: callee.contract, state: finalState });
+  const ccRand = sampleFieldElement();
+  context.contractCalls.push({
+    record: {
+      address,
+      circuitId,
+      caller: context.contractAddress,
+      initialState: callee.state,
+      finalState,
+      proofData: calleeContext.proofData,
+      commCommRand: bigIntToLeBytes(ccRand, 32),
+    },
+    callees: calleeContext.contractCalls,
+  });
+  // The caller's ZKIR reads the callee's result wires, then `cc_rand`, as private inputs.
+  context.proofData.privateTranscriptOutputsJson.push(
+    calleeContext.proofData.outputJson ?? JSON.stringify({ value: [], alignment: [] }),
+    JSON.stringify(encodeAlignedJson(CompactTypeField, ccRand)),
+  );
+  return { result: out.result, ccRand };
+}
+
+/** All cross-contract calls of one root call, in transaction order (call-tree pre-order). */
+export function contractCallTrace<PS>(context: CircuitContext<PS>): ContractCallRecord[] {
+  const flatten = (nodes: readonly ContractCallNode[]): ContractCallRecord[] =>
+    nodes.flatMap((node) => [node.record, ...flatten(node.callees)]);
+  return flatten(context.contractCalls);
 }
 
 // ---------------------------------------------------------------------------
@@ -818,6 +1052,7 @@ export function queryLedger<PS>(context: AnyExecutionContext<PS>, ops: unknown[]
     state.bytes,
     context.contractAddress ?? new Uint8Array(32),
     JSON.stringify(normalized),
+    "caller" in context ? context.caller : undefined,
   );
   context.currentState = new StateValue(res.stateBytes, engine, state.slots);
 

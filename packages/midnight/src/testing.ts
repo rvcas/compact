@@ -20,14 +20,19 @@
  * and can check witnesses or generate & verify real Halo2 proofs in-process.
  */
 
+import { createContractDirectory, type ContractDirectory } from "./client.js";
 import {
   StateValue,
   buildProofPreimage,
+  contractCallTrace,
   createCircuitContext,
+  type CalleeContractClass,
   type CircuitContext,
   type CircuitResults,
   type ConstructorContext,
   type ConstructorResult,
+  type ContractCallRecord,
+  type ContractResolver,
 } from "./compact.js";
 import { getDefaultEngine, type GasSummary, type MidnightEngine } from "./engine.js";
 import { bytesToHex, hexToBytes, type FinalizedTxData, type NetworkProvider } from "./providers.js";
@@ -47,6 +52,45 @@ export interface SimulationCallResult<PS, L, R> {
   readonly privateState: PS;
   readonly gas: GasSummary;
   readonly preimageBytes: Uint8Array;
+  /** Cross-contract calls in transaction order. */
+  readonly contractCalls: readonly ContractCallRecord[];
+}
+
+/** Simulators that can call each other's circuits; pass one instance to each simulator. */
+export interface SimulatedContracts extends ContractResolver {
+  register(
+    address: Uint8Array,
+    contract: CalleeContractClass,
+    state: { get(): StateValue; set(next: StateValue): void },
+  ): void;
+  /** Store each callee's final state after a root call. */
+  commit(calls: readonly ContractCallRecord[]): void;
+}
+
+/** Create an empty `SimulatedContracts`. */
+export function createSimulatedContracts(): SimulatedContracts {
+  const entries = new Map<
+    string,
+    {
+      readonly contract: CalleeContractClass;
+      readonly state: { get(): StateValue; set(next: StateValue): void };
+    }
+  >();
+  return {
+    register(address, contract, state) {
+      entries.set(bytesToHex(address), { contract, state });
+    },
+    async resolve(address) {
+      const entry = entries.get(bytesToHex(address));
+      return entry && { contract: entry.contract, state: entry.state.get() };
+    },
+    commit(calls) {
+      // No re-entrancy, so the last call to a contract holds its final state.
+      for (const call of calls) {
+        entries.get(bytesToHex(call.address))?.state.set(call.finalState);
+      }
+    },
+  };
 }
 
 /** In-memory Compact contract simulator. */
@@ -88,6 +132,8 @@ export async function createContractSimulator<
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
+  /** Lets this simulator's circuits call other simulators in `contracts`. */
+  contracts?: SimulatedContracts;
 }): Promise<ContractSimulator<PS, L, C>> {
   const engine = options.engine ?? getDefaultEngine();
   const contractAddress = options.contractAddress ?? new Uint8Array(32);
@@ -106,6 +152,17 @@ export async function createContractSimulator<
 
   let currentState = init.currentContractState;
   let currentPrivateState = init.currentPrivateState;
+  options.contracts?.register(
+    contractAddress,
+    // SAFETY: generated contracts are instances of the generated `Contract` class.
+    options.contract.constructor as unknown as CalleeContractClass,
+    {
+      get: () => currentState,
+      set: (next) => {
+        currentState = next;
+      },
+    },
+  );
 
   return {
     contractAddress,
@@ -140,8 +197,11 @@ export async function createContractSimulator<
         contractAddress,
         coinPublicKey,
         engine,
+        contracts: options.contracts,
       });
       const out = await fn(ctx, ...args);
+      const contractCalls = contractCallTrace(out.context);
+      options.contracts?.commit(contractCalls);
       currentState = out.context.currentState;
       currentPrivateState = out.context.currentPrivateState;
       const preimageBytes = buildProofPreimage(out.context, circuitId);
@@ -152,6 +212,7 @@ export async function createContractSimulator<
         privateState: currentPrivateState,
         gas: out.context.proofData.gas,
         preimageBytes,
+        contractCalls,
       };
     },
 
@@ -182,6 +243,8 @@ export interface LocalNetwork extends NetworkProvider {
   blockHeight(): bigint;
   /** Read a contract's current on-chain `StateValue` directly. */
   getContractState(address: string | Uint8Array): StateValue | null;
+  /** Contracts deployed or connected through this network, callable from other contracts. */
+  readonly contracts: ContractDirectory;
 }
 
 /**
@@ -202,6 +265,7 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
 
   return {
     networkId,
+    contracts: createContractDirectory(),
 
     advanceTime(deltaSecs: bigint): void {
       nowSecs += deltaSecs;

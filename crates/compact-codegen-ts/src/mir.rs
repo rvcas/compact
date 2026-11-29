@@ -1522,13 +1522,17 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
 
         let mut then_stmts = ArenaVec::new_in(self);
         let res_var = format!("__wres_{seq}");
+        let is_contract_call = matches!(target, WitnessTarget::ContractCall { .. });
+        // `callContract` resolves to `{ result, ccRand }`.
+        let call_expr = if is_contract_call {
+            Expression::new_await_expression(SPAN, call_expr, self)
+        } else {
+            call_expr
+        };
         then_stmts.push(self.const_stmt(&res_var, call_expr));
         // A guarded `private_input` reads nothing when its guard is false, so record in-branch.
         // Contract-call results are recorded by the cross-contract runtime.
-        if mode == MirEmitMode::Impure
-            && !outs.is_empty()
-            && !matches!(target, WitnessTarget::ContractCall { .. })
-        {
+        if mode == MirEmitMode::Impure && !outs.is_empty() && !is_contract_call {
             then_stmts.push(self.emit_record_proof_data(
                 "recordPrivateOutput",
                 ret_type,
@@ -1555,7 +1559,11 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         self.emit_unpack_type(
             hir,
             ret_type,
-            self.expr_ident(SPAN, &res_var),
+            if is_contract_call {
+                self.expr_member(SPAN, self.expr_ident(SPAN, &res_var), "result")
+            } else {
+                self.expr_ident(SPAN, &res_var)
+            },
             &temp_wires,
             &temp_hosts,
             &mut w_cursor,
@@ -1572,6 +1580,13 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     self.assign_ident(&wire_name(dst), self.expr_ident(SPAN, &wire_name(tw))),
                 );
             }
+        }
+        // The last output wire is `cc_rand`.
+        if is_contract_call && let Some(rand_out) = outs.last() {
+            then_stmts.push(self.assign_ident(
+                &wire_name(rand_out.var),
+                self.expr_member(SPAN, self.expr_ident(SPAN, &res_var), "ccRand"),
+            ));
         }
         for (&th, &dst) in temp_hosts.iter().zip(host_outs.iter()) {
             if inner_h_set.contains(&th.id) {

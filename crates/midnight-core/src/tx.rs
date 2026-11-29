@@ -18,11 +18,13 @@
 
 use std::borrow::Cow;
 use std::io;
+use std::ops::Deref;
 use std::sync::{Arc, RwLock};
 
 use midnight_base_crypto::fab::AlignedValue;
 use midnight_base_crypto::hash::HashOutput;
 use midnight_base_crypto::time::Timestamp;
+use midnight_coin_structure::coin::PublicAddress;
 use midnight_coin_structure::contract::ContractAddress;
 use midnight_ledger_v9::construct::{PrePartitionContractCall, PreTranscript, SegmentSpecifier};
 use midnight_ledger_v9::semantics::{TransactionContext, TransactionResult};
@@ -50,6 +52,7 @@ use rand::SeedableRng;
 use rand::rngs::{OsRng, StdRng};
 
 use crate::MidnightError;
+use crate::crypto::communication_commitment;
 use crate::prover::{NativeProver, poll_ready_now};
 use crate::vm::VerifyOp;
 
@@ -80,10 +83,9 @@ pub struct ProvenTx {
     pub tx_hash: [u8; 32],
 }
 
-/// Inputs for building an unproven contract-call transaction.
+/// One contract call carried by a [`CallsTxInput`] transaction.
 #[derive(Debug, Clone)]
-pub struct CallTxInput {
-    pub network_id: String,
+pub struct ContractCallInput {
     pub contract_address: [u8; 32],
     pub entry_point: String,
     pub contract_state_bytes: Vec<u8>,
@@ -94,7 +96,16 @@ pub struct CallTxInput {
     pub private_transcript_outputs: Vec<AlignedValue>,
     pub comm_comm_rand: Fr,
     pub key_location: String,
+}
+
+/// Inputs for building an unproven transaction carrying one or more contract calls.
+///
+/// `calls[0]` is the root caller; callees follow in call-tree pre-order (claim order).
+#[derive(Debug, Clone)]
+pub struct CallsTxInput {
+    pub network_id: String,
     pub ttl_secs: u64,
+    pub calls: Vec<ContractCallInput>,
 }
 
 /// Result of applying a transaction to [`LocalLedger`].
@@ -268,29 +279,80 @@ pub fn build_deploy_tx(
     })
 }
 
-/// Build an unproven canonical Midnight v9 contract-call transaction with real transcript partitioning.
-pub fn build_call_tx(input: &CallTxInput) -> Result<Vec<u8>, MidnightError> {
+fn pre_partition_call(
+    call: &ContractCallInput,
+) -> Result<PrePartitionContractCall<InMemoryDB>, MidnightError> {
     let state_value: StateValue<InMemoryDB> =
-        tagged_deserialize(&mut &input.contract_state_bytes[..])
+        tagged_deserialize(&mut &call.contract_state_bytes[..])
             .map_err(|e| MidnightError::Serialization(format!("invalid StateValue: {e}")))?;
-    let op = contract_operation_from_vk_bytes(&input.verifier_key_bytes)?;
-    let address = ContractAddress(HashOutput(input.contract_address));
+    let op = contract_operation_from_vk_bytes(&call.verifier_key_bytes)?;
+    let address = ContractAddress(HashOutput(call.contract_address));
     let pre_transcript = PreTranscript {
         context: QueryContext::new(ChargedState::new(state_value), address),
-        program: input.verified_ops.clone(),
+        program: call.verified_ops.clone(),
+        // `add_calls` derives it from `input`, `output` and the rand.
         comm_comm: None,
     };
-    let call = PrePartitionContractCall {
+    Ok(PrePartitionContractCall {
         address,
-        entry_point: EntryPointBuf(input.entry_point.as_bytes().to_vec()),
+        entry_point: EntryPointBuf(call.entry_point.as_bytes().to_vec()),
         op,
         pre_transcript,
-        private_transcript_outputs: input.private_transcript_outputs.clone(),
-        input: input.input.clone(),
-        output: input.output.clone(),
-        communication_commitment_rand: input.comm_comm_rand,
-        key_location: KeyLocation(Cow::Owned(input.key_location.clone())),
-    };
+        private_transcript_outputs: call.private_transcript_outputs.clone(),
+        input: call.input.clone(),
+        output: call.output.clone(),
+        communication_commitment_rand: call.comm_comm_rand,
+        key_location: KeyLocation(Cow::Owned(call.key_location.clone())),
+    })
+}
+
+/// Set each claimed callee's `kernel.caller` the way the ledger will (calls run in pre-order).
+fn assign_callers(calls: &mut [PrePartitionContractCall<InMemoryDB>]) -> Result<(), MidnightError> {
+    let keys: Vec<(ContractAddress, HashOutput, Fr)> = calls
+        .iter()
+        .map(|call| {
+            (
+                call.address,
+                call.entry_point.ep_hash(),
+                communication_commitment(
+                    call.input.clone(),
+                    call.output.clone(),
+                    call.communication_commitment_rand,
+                ),
+            )
+        })
+        .collect();
+    let cost_model = &INITIAL_PARAMETERS.cost_model.runtime_cost_model;
+    for i in 0..calls.len() {
+        let pre = &calls[i].pre_transcript;
+        let run = pre
+            .context
+            .query(&pre.program, None, cost_model)
+            .map_err(|e| {
+                MidnightError::Transaction(format!("contract call {i} transcript rejected: {e:?}"))
+            })?;
+        let caller = PublicAddress::Contract(calls[i].address);
+        for claim in run.context.effects.claimed_contract_calls.iter() {
+            let (_seq, addr, ep_hash, comm) = (*claim).deref().into_inner();
+            if let Some(j) = keys.iter().position(|key| *key == (addr, ep_hash, comm)) {
+                calls[j].pre_transcript.context.call_context.caller = Some(caller);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Build an unproven Midnight v9 transaction carrying every call in `input.calls` in one intent.
+pub fn build_calls_tx(input: &CallsTxInput) -> Result<Vec<u8>, MidnightError> {
+    if input.calls.is_empty() {
+        return Err(MidnightError::NoContractCalls);
+    }
+    let mut calls = input
+        .calls
+        .iter()
+        .map(pre_partition_call)
+        .collect::<Result<Vec<_>, _>>()?;
+    assign_callers(&mut calls)?;
 
     let mut rng = splittable_rng()?;
     let empty_stx: StandardTransaction<
@@ -308,7 +370,7 @@ pub fn build_call_tx(input: &CallTxInput) -> Result<Vec<u8>, MidnightError> {
         .add_calls::<ProofPreimage>(
             &mut rng,
             SegmentSpecifier::Random,
-            &[call],
+            &calls,
             &INITIAL_PARAMETERS,
             Timestamp::from_secs(input.ttl_secs),
             &[],
@@ -441,5 +503,282 @@ impl LocalLedger {
         tagged_serialize(&*state_val, &mut buf)
             .map_err(|e| MidnightError::Serialization(e.to_string()))?;
         Ok(Some(buf))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use midnight_base_crypto::fab::{Aligned, Value};
+    use midnight_ledger_v9::structure::ContractCall;
+    use midnight_onchain_runtime::ops::{Key, Op, expect_checked};
+    use midnight_storage::arena::Sp;
+
+    use super::*;
+    use crate::prover::{generate_unsafe_test_params, ir_k};
+    use crate::vm::{
+        GatherOp, query_gather, serialize_state_value, state_value_array, state_value_counter,
+    };
+
+    const NETWORK: &str = "undeployed";
+
+    /// Verifier key of `examples/counter.compact`'s `increment`; tx building never checks it.
+    fn counter_increment_vk() -> Vec<u8> {
+        let src = include_str!("../../../examples/counter.compact");
+        let file =
+            compact_span::SourceFile::new(compact_span::FileId(0), "counter.compact", None, src);
+        let parsed = compact_parser::parse(&file);
+        let checked = compact_sema::check(&file, &parsed.ast);
+        let circuits = compact_circuit::lower_to_circuits(&checked.program).circuits;
+        let inc = circuits
+            .iter()
+            .find(|c| c.name == "increment")
+            .expect("increment circuit");
+        let zkir = compact_codegen_zkir::generate_zkir(inc).unwrap();
+        let k = ir_k(&zkir.bzkir).unwrap();
+        let prover = NativeProver::new();
+        prover
+            .insert_params(k, &generate_unsafe_test_params(k).unwrap())
+            .unwrap();
+        prover.compile_keys(&zkir.bzkir).unwrap().1
+    }
+
+    fn unit() -> AlignedValue {
+        AlignedValue {
+            value: Value(vec![]),
+            alignment: <()>::alignment(),
+        }
+    }
+
+    fn counter_state_bytes() -> Vec<u8> {
+        serialize_state_value(&state_value_array(vec![state_value_counter(0)])).unwrap()
+    }
+
+    fn increment_ops<M: midnight_onchain_runtime::result_mode::ResultMode<InMemoryDB>>()
+    -> Vec<Op<M, InMemoryDB>> {
+        vec![
+            Op::Idx {
+                cached: false,
+                push_path: true,
+                path: vec![Key::Value(expect_checked(0u8))].into(),
+            },
+            Op::Addi { immediate: 1 },
+            Op::Ins { cached: true, n: 1 },
+        ]
+    }
+
+    /// `kernel.claimContractCall(address, ep_hash, comm)` as `compact-circuit` emits it.
+    fn claim_contract_call_ops(address: [u8; 32], ep_hash: HashOutput, comm: Fr) -> Vec<GatherOp> {
+        let claim = (ContractAddress(HashOutput(address)), ep_hash, comm);
+        vec![
+            Op::Swap { n: 0 },
+            Op::Idx {
+                cached: true,
+                push_path: true,
+                path: vec![Key::Value(expect_checked(3u8))].into(),
+            },
+            Op::Dup { n: 0 },
+            Op::Size,
+            Op::Push {
+                storage: false,
+                value: StateValue::Cell(Sp::new(expect_checked(claim))),
+            },
+            Op::Concat {
+                cached: true,
+                n: 160,
+            },
+            Op::Push {
+                storage: false,
+                value: StateValue::Null,
+            },
+            Op::Ins { cached: true, n: 2 },
+            Op::Swap { n: 0 },
+        ]
+    }
+
+    fn deploy(ledger: &LocalLedger, entry_point: &str, vk: &[u8]) -> [u8; 32] {
+        let built = build_deploy_tx(
+            NETWORK,
+            &counter_state_bytes(),
+            &[(entry_point.to_string(), vk.to_vec())],
+            1_000,
+        )
+        .unwrap();
+        let res = ledger.apply_tx(&built.tx_bytes, 100, false, false).unwrap();
+        assert_eq!(res.status, LocalTxStatus::Succeed, "{res:?}");
+        built.contract_address
+    }
+
+    fn calls_of(
+        tx_bytes: &[u8],
+    ) -> (
+        UnprovenTransaction,
+        Vec<ContractCall<ProofPreimageMarker, InMemoryDB>>,
+    ) {
+        let tx: UnprovenTransaction = tagged_deserialize(&mut &tx_bytes[..]).unwrap();
+        let calls = tx.calls().map(|(_, call)| call).collect();
+        (tx, calls)
+    }
+
+    fn claims(
+        call: &ContractCall<ProofPreimageMarker, InMemoryDB>,
+    ) -> Vec<(u64, ContractAddress, HashOutput, Fr)> {
+        call.guaranteed_transcript
+            .iter()
+            .chain(call.fallible_transcript.iter())
+            .flat_map(|t| {
+                t.effects
+                    .claimed_contract_calls
+                    .iter()
+                    .map(|claim| (*claim).deref().into_inner())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn well_formed(ledger: &LocalLedger, tx: &UnprovenTransaction) {
+        let mut strictness = WellFormedStrictness::default();
+        strictness.enforce_balancing = false;
+        strictness.verify_contract_proofs = false;
+        strictness.verify_native_proofs = false;
+        strictness.verify_signatures = false;
+        let state = ledger.state.read().unwrap();
+        tx.well_formed(&*state, strictness, Timestamp::from_secs(100))
+            .expect("multi-call transaction is well-formed");
+    }
+
+    #[test]
+    fn build_calls_tx_rejects_empty_calls() {
+        let err = build_calls_tx(&CallsTxInput {
+            network_id: NETWORK.into(),
+            ttl_secs: 1_000,
+            calls: vec![],
+        })
+        .unwrap_err();
+        assert!(matches!(err, MidnightError::NoContractCalls), "{err:?}");
+    }
+
+    #[test]
+    fn build_calls_tx_single_call_and_root_with_callee() {
+        let vk = counter_increment_vk();
+        let ledger = LocalLedger::new(NETWORK);
+        let caller_address = deploy(&ledger, "swap", &vk);
+        let callee_address = deploy(&ledger, "transfer", &vk);
+
+        // Single call: same shape as the former single-call builder.
+        let single_rand = Fr::from(42u64);
+        let single = build_calls_tx(&CallsTxInput {
+            network_id: NETWORK.into(),
+            ttl_secs: 1_000,
+            calls: vec![ContractCallInput {
+                contract_address: callee_address,
+                entry_point: "transfer".into(),
+                contract_state_bytes: counter_state_bytes(),
+                verifier_key_bytes: vk.clone(),
+                verified_ops: increment_ops(),
+                input: unit(),
+                output: unit(),
+                private_transcript_outputs: vec![],
+                comm_comm_rand: single_rand,
+                key_location: "callee/transfer".into(),
+            }],
+        })
+        .unwrap();
+        let (single_tx, single_calls) = calls_of(&single);
+        assert_eq!(single_calls.len(), 1);
+        assert_eq!(single_calls[0].address.0.0, callee_address);
+        assert_eq!(
+            single_calls[0].communication_commitment,
+            communication_commitment(unit(), unit(), single_rand)
+        );
+        well_formed(&ledger, &single_tx);
+
+        // Root caller claiming one callee that reads `kernel.caller`.
+        let callee_input = AlignedValue::from(7u64);
+        let callee_output = AlignedValue::from(8u64);
+        let callee_rand = Fr::from(9u64);
+        let callee_ep = EntryPointBuf(b"transfer".to_vec()).ep_hash();
+        let comm =
+            communication_commitment(callee_input.clone(), callee_output.clone(), callee_rand);
+        let caller_state = crate::vm::deserialize_state_value(&counter_state_bytes()).unwrap();
+        let caller_ops = claim_contract_call_ops(callee_address, callee_ep, comm);
+        let caller_run = query_gather(&caller_state, caller_address, None, &caller_ops).unwrap();
+
+        let mut callee_ops: Vec<GatherOp> = vec![
+            Op::Dup { n: 2 },
+            Op::Idx {
+                cached: true,
+                push_path: false,
+                path: vec![Key::Value(expect_checked(6u8))].into(),
+            },
+            Op::Popeq {
+                cached: true,
+                result: (),
+            },
+        ];
+        callee_ops.extend(increment_ops());
+        let callee_run = query_gather(
+            &caller_state,
+            callee_address,
+            Some(caller_address),
+            &callee_ops,
+        )
+        .unwrap();
+        assert_eq!(
+            callee_run.reads,
+            vec![AlignedValue::from(PublicAddress::Contract(
+                ContractAddress(HashOutput(caller_address))
+            ))]
+        );
+        let callee_ops = callee_run.verified_ops;
+
+        let multi = build_calls_tx(&CallsTxInput {
+            network_id: NETWORK.into(),
+            ttl_secs: 1_000,
+            calls: vec![
+                ContractCallInput {
+                    contract_address: caller_address,
+                    entry_point: "swap".into(),
+                    contract_state_bytes: counter_state_bytes(),
+                    verifier_key_bytes: vk.clone(),
+                    verified_ops: caller_run.verified_ops,
+                    input: unit(),
+                    output: unit(),
+                    private_transcript_outputs: vec![],
+                    comm_comm_rand: Fr::from(1u64),
+                    key_location: "caller/swap".into(),
+                },
+                ContractCallInput {
+                    contract_address: callee_address,
+                    entry_point: "transfer".into(),
+                    contract_state_bytes: counter_state_bytes(),
+                    verifier_key_bytes: vk,
+                    verified_ops: callee_ops,
+                    input: callee_input,
+                    output: callee_output,
+                    private_transcript_outputs: vec![],
+                    comm_comm_rand: callee_rand,
+                    key_location: "callee/transfer".into(),
+                },
+            ],
+        })
+        .unwrap();
+
+        let (multi_tx, calls) = calls_of(&multi);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].address.0.0, caller_address);
+        assert_eq!(calls[1].address.0.0, callee_address);
+        assert_eq!(calls[1].communication_commitment, comm);
+        assert_eq!(
+            claims(&calls[0]),
+            vec![(
+                0,
+                ContractAddress(HashOutput(callee_address)),
+                callee_ep,
+                comm
+            )]
+        );
+        assert!(calls[0].calls(&calls[1]));
+        assert!(calls[1].guaranteed_transcript.is_some() && calls[1].fallible_transcript.is_none());
+        well_formed(&ledger, &multi_tx);
     }
 }

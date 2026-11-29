@@ -146,14 +146,15 @@ export class Contract<
 				__w2 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 31));
 				let __w3 = 0n;
 				let __w4 = 0n;
-				const __wres_1 = __compactRuntime.callContract(context, "add", (() => {
+				const __wres_1 = await __compactRuntime.callContract(context, "add", (() => {
 					const __c = new Uint8Array(32);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w2, 31), 0);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w1, 1), 31);
 					return { bytes: __c };
 				})(), __w0);
-				const __w1010000 = __wres_1;
+				const __w1010000 = __wres_1.result;
 				__w3 = __w1010000;
+				__w4 = __wres_1.ccRand;
 				const __w5 = __compactRuntime.transientHash([
 					__w4,
 					__w0,
@@ -658,7 +659,7 @@ export class Contract<
 				__w187 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(31, 32));
 				__w188 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 31));
 				let __w189 = 0n;
-				const __wres_1 = __compactRuntime.callContract(context, "notify", (() => {
+				const __wres_1 = await __compactRuntime.callContract(context, "notify", (() => {
 					const __c = new Uint8Array(32);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w188, 31), 0);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w187, 1), 31);
@@ -669,7 +670,8 @@ export class Contract<
 					__out.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
 					return __out;
 				})());
-				const __ut_2 = __wres_1;
+				const __ut_2 = __wres_1.result;
+				__w189 = __wres_1.ccRand;
 				const __w190 = __compactRuntime.transientHash([
 					__w189,
 					__w0,
@@ -963,14 +965,15 @@ export class Contract<
 				__w10 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 31));
 				let __w11 = 0n;
 				let __w12 = 0n;
-				const __wres_1 = __compactRuntime.callContract(context, "add", (() => {
+				const __wres_1 = await __compactRuntime.callContract(context, "add", (() => {
 					const __c = new Uint8Array(32);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
 					return { bytes: __c };
 				})(), __w3);
-				const __w1010000 = __wres_1;
+				const __w1010000 = __wres_1.result;
 				__w11 = __w1010000;
+				__w12 = __wres_1.ccRand;
 				const __w13 = __compactRuntime.transientHash([
 					__w12,
 					__w3,
@@ -1347,14 +1350,15 @@ export class Contract {
 				__w2 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 31));
 				let __w3 = 0n;
 				let __w4 = 0n;
-				const __wres_1 = __compactRuntime.callContract(context, "add", (() => {
+				const __wres_1 = await __compactRuntime.callContract(context, "add", (() => {
 					const __c = new Uint8Array(32);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w2, 31), 0);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w1, 1), 31);
 					return { bytes: __c };
 				})(), __w0);
-				const __w1010000 = __wres_1;
+				const __w1010000 = __wres_1.result;
 				__w3 = __w1010000;
+				__w4 = __wres_1.ccRand;
 				const __w5 = __compactRuntime.transientHash([
 					__w4,
 					__w0,
@@ -1859,7 +1863,7 @@ export class Contract {
 				__w187 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(31, 32));
 				__w188 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 31));
 				let __w189 = 0n;
-				const __wres_1 = __compactRuntime.callContract(context, "notify", (() => {
+				const __wres_1 = await __compactRuntime.callContract(context, "notify", (() => {
 					const __c = new Uint8Array(32);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w188, 31), 0);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w187, 1), 31);
@@ -1870,7 +1874,8 @@ export class Contract {
 					__out.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
 					return __out;
 				})());
-				const __ut_2 = __wres_1;
+				const __ut_2 = __wres_1.result;
+				__w189 = __wres_1.ccRand;
 				const __w190 = __compactRuntime.transientHash([
 					__w189,
 					__w0,
@@ -2162,14 +2167,15 @@ export class Contract {
 				__w10 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 31));
 				let __w11 = 0n;
 				let __w12 = 0n;
-				const __wres_1 = __compactRuntime.callContract(context, "add", (() => {
+				const __wres_1 = await __compactRuntime.callContract(context, "add", (() => {
 					const __c = new Uint8Array(32);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w10, 31), 0);
 					__c.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
 					return { bytes: __c };
 				})(), __w3);
-				const __w1010000 = __wres_1;
+				const __w1010000 = __wres_1.result;
 				__w11 = __w1010000;
+				__w12 = __wres_1.ccRand;
 				const __w13 = __compactRuntime.transientHash([
 					__w12,
 					__w3,
