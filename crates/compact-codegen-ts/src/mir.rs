@@ -77,13 +77,17 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         }
         let mut tmp_seq = 0usize;
 
-        for (p_idx, p) in mir.params.iter().enumerate() {
-            let p_name = hir_params
+        let param_name = |p_idx: usize, p: &compact_circuit::CircuitParam| -> String {
+            hir_params
                 .get(p_idx)
-                .map_or(p.name.as_str(), |hp| hp.name.as_str());
+                .map_or(p.name.as_str(), |hp| hp.name.as_str())
+                .to_owned()
+        };
+        for (p_idx, p) in mir.params.iter().enumerate() {
+            let p_name = param_name(p_idx, p);
             let mut w_cursor = 0usize;
             let mut h_cursor = 0usize;
-            let base_expr = self.expr_ident(SPAN, p_name);
+            let base_expr = self.expr_ident(SPAN, &p_name);
             self.emit_unpack_type(
                 hir,
                 &p.ty,
@@ -105,6 +109,22 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     stmts.push(self.const_stmt(&wire_name(wv), self.expr_bigint(0)));
                 }
             }
+        }
+
+        // Encode from the JS arguments, not MIR wires (curve values are single typed wires).
+        if mode == MirEmitMode::Impure {
+            let input_ty = Type::Tuple(mir.params.iter().map(|p| p.ty.clone()).collect());
+            let mut vals = ArenaVec::with_capacity_in(mir.params.len(), self);
+            for (p_idx, p) in mir.params.iter().enumerate() {
+                vals.push(ArrayExpressionElement::from(
+                    self.expr_ident(SPAN, &param_name(p_idx, p)),
+                ));
+            }
+            stmts.push(self.emit_record_proof_data(
+                "recordCircuitInput",
+                &input_ty,
+                Expression::new_array_expression(SPAN, vals, self),
+            ));
         }
 
         // Pre-declare any circuit inputs not covered by params.
@@ -370,6 +390,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         ret_type,
                         outs,
                         host_outs,
+                        mode,
                         witness_seq,
                         &mut declared_vars,
                         &mut declared_hosts,
@@ -696,8 +717,11 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         );
                         match mode {
                             MirEmitMode::Impure => {
-                                stmts.push(
-                                    self.return_circuit_results(self.oxc_span(span), ret_expr),
+                                self.push_impure_return(
+                                    &mir.ret_type,
+                                    ret_expr,
+                                    self.oxc_span(span),
+                                    &mut stmts,
                                 );
                             }
                             MirEmitMode::Pure => {
@@ -728,7 +752,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             );
             match mode {
                 MirEmitMode::Impure => {
-                    stmts.push(self.return_circuit_results(self.oxc_span(span), ret_expr));
+                    self.push_impure_return(
+                        &mir.ret_type,
+                        ret_expr,
+                        self.oxc_span(span),
+                        &mut stmts,
+                    );
                 }
                 MirEmitMode::Pure => {
                     stmts.push(Statement::new_return_statement(
@@ -742,6 +771,41 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         }
 
         stmts
+    }
+
+    /// Record the result as the proof's output, then return it.
+    fn push_impure_return(
+        &self,
+        ret_ty: &Type,
+        ret_expr: Expression<'a>,
+        span: oxc_span::Span,
+        stmts: &mut ArenaVec<'a, Statement<'a>>,
+    ) {
+        stmts.push(self.const_stmt("__result", ret_expr));
+        stmts.push(self.emit_record_proof_data(
+            "recordCircuitOutput",
+            ret_ty,
+            self.expr_ident(SPAN, "__result"),
+        ));
+        stmts.push(self.return_circuit_results(span, self.expr_ident(SPAN, "__result")));
+    }
+
+    /// `__compactRuntime.<helper>(context, codec, value)`.
+    fn emit_record_proof_data(
+        &self,
+        helper: &str,
+        ty: &Type,
+        value: Expression<'a>,
+    ) -> Statement<'a> {
+        let mut args = ArenaVec::with_capacity_in(3, self);
+        args.push(Argument::from(self.expr_ident(SPAN, "context")));
+        args.push(Argument::from(self.emit_compact_type_codec(ty)));
+        args.push(Argument::from(value));
+        Statement::new_expression_statement(
+            SPAN,
+            self.expr_call(SPAN, self.rt_member(helper), args),
+            self,
+        )
     }
 
     fn mir_val(&self, val: &CircuitVal) -> Expression<'a> {
@@ -1391,6 +1455,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         ret_type: &Type,
         outs: &[compact_circuit::WitnessOut],
         host_outs: &[HostVar],
+        mode: MirEmitMode,
         seq: usize,
         declared_w: &mut HashSet<u32>,
         declared_h: &mut HashSet<u32>,
@@ -1458,6 +1523,18 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let mut then_stmts = ArenaVec::new_in(self);
         let res_var = format!("__wres_{seq}");
         then_stmts.push(self.const_stmt(&res_var, call_expr));
+        // A guarded `private_input` reads nothing when its guard is false, so record in-branch.
+        // Contract-call results are recorded by the cross-contract runtime.
+        if mode == MirEmitMode::Impure
+            && !outs.is_empty()
+            && !matches!(target, WitnessTarget::ContractCall { .. })
+        {
+            then_stmts.push(self.emit_record_proof_data(
+                "recordPrivateOutput",
+                ret_type,
+                self.expr_ident(SPAN, &res_var),
+            ));
+        }
         let out_vars: Vec<CircuitVar> = outs.iter().map(|o| o.var).collect();
         // Unpack into fresh temp names then assign mutable output wires.
         let mut inner_w_set: HashSet<u32> = HashSet::new();

@@ -1,0 +1,38 @@
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// Circuits whose proofs depend on every kind of recorded proof data: arguments and return values
+// of byte, field, curve-point and opaque types, plus witness results. Each circuit bumps `calls`
+// so it stays impure and gets a proof circuit.
+
+export ledger calls: Counter;
+export ledger last_point: JubjubPoint;
+export ledger total: Field;
+
+witness secret_point(): JubjubPoint;
+witness secret_scalar(): Field;
+
+export circuit double_point(p: JubjubPoint): JubjubPoint {
+  const doubled = disclose(ecAdd(p, p));
+  last_point = doubled;
+  calls.increment(1);
+  return doubled;
+}
+
+export circuit add_secret_point(p: JubjubPoint): JubjubPoint {
+  calls.increment(1);
+  return disclose(ecAdd(p, secret_point()));
+}
+
+export circuit scaled_sum(a: Field, b: Field, label: Opaque<"string">): Field {
+  const sum = disclose(a + b * secret_scalar());
+  total = sum;
+  calls.increment(1);
+  return sum;
+}
+
+export circuit hash_bytes(x: Bytes<32>, y: Bytes<20>): Bytes<32> {
+  calls.increment(1);
+  return disclose(persistentHash<[Bytes<32>, Bytes<20>]>([x, y]));
+}

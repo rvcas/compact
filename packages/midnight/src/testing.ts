@@ -36,7 +36,7 @@ import { bytesToHex, hexToBytes, type FinalizedTxData, type NetworkProvider } fr
 export interface CompiledContract<PS, W, C extends Record<string, (...args: never[]) => unknown>> {
   readonly witnesses: W;
   readonly impureCircuits: C;
-  initialState(context: ConstructorContext<PS>, ...args: any[]): ConstructorResult<PS>;
+  initialState(context: ConstructorContext<PS>, ...args: any[]): Promise<ConstructorResult<PS>>;
 }
 
 /** Result of executing an impure circuit inside `ContractSimulator`. */
@@ -55,7 +55,7 @@ export interface ContractSimulator<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 > {
   readonly contractAddress: Uint8Array;
@@ -66,18 +66,18 @@ export interface ContractSimulator<
   call<K extends keyof C & string>(
     circuitId: K,
     ...args: Parameters<C[K]> extends [CircuitContext<PS>, ...infer Rest] ? Rest : never
-  ): SimulationCallResult<PS, L, ReturnType<C[K]>["result"]>;
+  ): Promise<SimulationCallResult<PS, L, Awaited<ReturnType<C[K]>>["result"]>>;
   check(preimageBytes: Uint8Array, irBytes: Uint8Array): Array<number | null>;
 }
 
-/** Create an in-memory simulator for a compiled Compact contract. */
-export function createContractSimulator<
+/** Create an in-memory simulator for a compiled Compact contract (runs its async constructor). */
+export async function createContractSimulator<
   PS,
   W,
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 >(options: {
   contract: CompiledContract<PS, W, C>;
@@ -88,12 +88,12 @@ export function createContractSimulator<
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
-}): ContractSimulator<PS, L, C> {
+}): Promise<ContractSimulator<PS, L, C>> {
   const engine = options.engine ?? getDefaultEngine();
   const contractAddress = options.contractAddress ?? new Uint8Array(32);
   const coinPublicKey = options.coinPublicKey ?? new Uint8Array(32);
 
-  const init = options.contract.initialState(
+  const init = await options.contract.initialState(
     {
       initialPrivateState: options.initialPrivateState,
       initialState: options.initialState,
@@ -126,10 +126,10 @@ export function createContractSimulator<
       return options.ledger(currentState);
     },
 
-    call<K extends keyof C & string>(
+    async call<K extends keyof C & string>(
       circuitId: K,
       ...args: Parameters<C[K]> extends [CircuitContext<PS>, ...infer Rest] ? Rest : never
-    ): SimulationCallResult<PS, L, ReturnType<C[K]>["result"]> {
+    ): Promise<SimulationCallResult<PS, L, Awaited<ReturnType<C[K]>>["result"]>> {
       const fn = options.contract.impureCircuits[circuitId];
       if (!fn) {
         throw new Error(`Unknown impure circuit '${circuitId}'`);
@@ -141,7 +141,7 @@ export function createContractSimulator<
         coinPublicKey,
         engine,
       });
-      const out = fn(ctx, ...args);
+      const out = await fn(ctx, ...args);
       currentState = out.context.currentState;
       currentPrivateState = out.context.currentPrivateState;
       const preimageBytes = buildProofPreimage(out.context, circuitId);

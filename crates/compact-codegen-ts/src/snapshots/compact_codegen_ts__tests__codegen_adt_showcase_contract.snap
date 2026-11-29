@@ -65,22 +65,22 @@ type Maybe<T> = {
 };
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	init_nested(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, bigint>;
-	seed_range(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): __compactRuntime.CircuitResults<T, Maybe<bigint>>;
-	reset_all(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	init_nested(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	seed_range(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): Promise<__compactRuntime.CircuitResults<T, Maybe<bigint>>>;
+	reset_all(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {
 	check_bounds(a: bigint, b: bigint, limit: bigint): boolean;
 };
 export type Circuits<T> = {
-	init_nested(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, bigint>;
-	seed_range(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	check_bounds(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, limit: bigint): __compactRuntime.CircuitResults<T, boolean>;
-	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): __compactRuntime.CircuitResults<T, Maybe<bigint>>;
-	reset_all(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	init_nested(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	seed_range(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	check_bounds(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, limit: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): Promise<__compactRuntime.CircuitResults<T, Maybe<bigint>>>;
+	reset_all(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {
 	readonly balances: {
@@ -166,8 +166,9 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			init_nested: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+			init_nested: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -421,17 +422,20 @@ export class Contract<
 						n: 3
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			enqueue_batch: (context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, bigint> => {
+			enqueue_batch: async (context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, bigint>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = items;
 				const __w0 = __ut_1[0];
 				const __w1 = __ut_1[1];
 				const __w2 = __ut_1[2];
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeVector(3, __compactRuntime.CompactTypeField)]), [items]);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -710,13 +714,16 @@ export class Contract<
 				]);
 				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
 				__w3 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 8));
+				const __result = __w3;
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8), __result);
 				return {
-					result: __w3,
+					result: __result,
 					context
 				};
 			},
-			seed_range: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+			seed_range: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -1037,15 +1044,18 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			manage_queue: (context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): __compactRuntime.CircuitResults<T, Maybe<bigint>> => {
+			manage_queue: async (context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): Promise<__compactRuntime.CircuitResults<T, Maybe<bigint>>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = key;
 				const __w1 = item;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeField, __compactRuntime.CompactTypeField]), [key, item]);
 				let __w2 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ dup: { n: 0 } },
@@ -1394,16 +1404,19 @@ export class Contract<
 						} }
 					]);
 				}
+				const __result = {
+					is_some: __w4 !== 0n,
+					value: __w5
+				};
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", __compactRuntime.CompactTypeField]]), __result);
 				return {
-					result: {
-						is_some: __w4 !== 0n,
-						value: __w5
-					},
+					result: __result,
 					context
 				};
 			},
-			reset_all: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+			reset_all: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ push: {
 						storage: false,
@@ -1589,8 +1602,10 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			}
@@ -1599,7 +1614,7 @@ export class Contract<
 			init_nested: this.impureCircuits.init_nested,
 			enqueue_batch: this.impureCircuits.enqueue_batch,
 			seed_range: this.impureCircuits.seed_range,
-			check_bounds: (context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, limit: bigint): __compactRuntime.CircuitResults<T, boolean> => {
+			check_bounds: async (context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, limit: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>> => {
 				return {
 					result: pureCircuits.check_bounds(a, b, limit),
 					context
@@ -1609,7 +1624,7 @@ export class Contract<
 			reset_all: this.impureCircuits.reset_all
 		};
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+	async initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -1756,8 +1771,9 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			init_nested: (context) => {
+			init_nested: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -2011,17 +2027,20 @@ export class Contract {
 						n: 3
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			enqueue_batch: (context, items) => {
+			enqueue_batch: async (context, items) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = items;
 				const __w0 = __ut_1[0];
 				const __w1 = __ut_1[1];
 				const __w2 = __ut_1[2];
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeVector(3, __compactRuntime.CompactTypeField)]), [items]);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -2300,13 +2319,16 @@ export class Contract {
 				]);
 				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
 				__w3 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 8));
+				const __result = __w3;
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8), __result);
 				return {
-					result: __w3,
+					result: __result,
 					context
 				};
 			},
-			seed_range: (context) => {
+			seed_range: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -2627,15 +2649,18 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			manage_queue: (context, key, item) => {
+			manage_queue: async (context, key, item) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = key;
 				const __w1 = item;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeField, __compactRuntime.CompactTypeField]), [key, item]);
 				let __w2 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ dup: { n: 0 } },
@@ -2984,16 +3009,19 @@ export class Contract {
 						} }
 					]);
 				}
+				const __result = {
+					is_some: __w4 !== 0n,
+					value: __w5
+				};
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", __compactRuntime.CompactTypeField]]), __result);
 				return {
-					result: {
-						is_some: __w4 !== 0n,
-						value: __w5
-					},
+					result: __result,
 					context
 				};
 			},
-			reset_all: (context) => {
+			reset_all: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ push: {
 						storage: false,
@@ -3179,8 +3207,10 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			}
@@ -3189,7 +3219,7 @@ export class Contract {
 			init_nested: this.impureCircuits.init_nested,
 			enqueue_batch: this.impureCircuits.enqueue_batch,
 			seed_range: this.impureCircuits.seed_range,
-			check_bounds: (context, a, b, limit) => {
+			check_bounds: async (context, a, b, limit) => {
 				return {
 					result: pureCircuits.check_bounds(a, b, limit),
 					context
@@ -3199,7 +3229,7 @@ export class Contract {
 			reset_all: this.impureCircuits.reset_all
 		};
 	}
-	initialState(context) {
+	async initialState(context) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -3284,22 +3314,22 @@ type Maybe<T> = {
 };
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	init_nested(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, bigint>;
-	seed_range(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): __compactRuntime.CircuitResults<T, Maybe<bigint>>;
-	reset_all(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	init_nested(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	seed_range(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): Promise<__compactRuntime.CircuitResults<T, Maybe<bigint>>>;
+	reset_all(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {
 	check_bounds(a: bigint, b: bigint, limit: bigint): boolean;
 };
 export type Circuits<T> = {
-	init_nested(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, bigint>;
-	seed_range(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	check_bounds(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, limit: bigint): __compactRuntime.CircuitResults<T, boolean>;
-	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): __compactRuntime.CircuitResults<T, Maybe<bigint>>;
-	reset_all(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	init_nested(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	enqueue_batch(context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	seed_range(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	check_bounds(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, limit: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	manage_queue(context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): Promise<__compactRuntime.CircuitResults<T, Maybe<bigint>>>;
+	reset_all(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {
 	readonly balances: {
@@ -3350,7 +3380,7 @@ export declare class Contract<
 	circuits: Circuits<T>;
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W);
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
+	initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly init_nested: {

@@ -52,7 +52,7 @@ export function createContractSimulator<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 >(options: {
   contract: CompiledContract<PS, W, C>;
@@ -63,6 +63,6 @@ export function createContractSimulator<
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
-}): ContractSimulator<PS, L, C> {
+}): Promise<ContractSimulator<PS, L, C>> {
   return baseCreateContractSimulator({ ...options, engine: options.engine ?? wasmEngine });
 }

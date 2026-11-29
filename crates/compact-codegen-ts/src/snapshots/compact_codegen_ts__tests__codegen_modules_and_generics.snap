@@ -43,13 +43,13 @@ type Pair_Field_AccountId = {
 export type AccountId = Uint8Array;
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	bump_two(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>;
+	bump_two(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	bump_two(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>;
+	bump_two(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>>;
 };
 export type Ledger = {};
 export const pureCircuits: PureCircuits = {};
@@ -66,8 +66,9 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			bump_two: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+			bump_two: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -92,12 +93,14 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			sample: (context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]> => {
+			sample: async (context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = acct;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -106,6 +109,7 @@ export class Contract<
 				const __w2 = __ut_2[0];
 				const __w3 = __ut_2[1];
 				const __w4 = __ut_2[2];
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32), new __compactRuntime.CompactTypeVector(3, __compactRuntime.CompactTypeField)]), [acct, v]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -133,8 +137,10 @@ export class Contract<
 					} }
 				]);
 				const __w5 = (__w2 + __w4) % __mod;
+				const __result = [__w5, [__w3, __w4]];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeField, new __compactRuntime.CompactTypeVector(2, __compactRuntime.CompactTypeField)]), __result);
 				return {
-					result: [__w5, [__w3, __w4]],
+					result: __result,
 					context
 				};
 			}
@@ -144,7 +150,7 @@ export class Contract<
 			sample: this.impureCircuits.sample
 		};
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+	async initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [{
@@ -205,8 +211,9 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			bump_two: (context) => {
+			bump_two: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ idx: {
 						cached: false,
@@ -231,12 +238,14 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			sample: (context, acct, v) => {
+			sample: async (context, acct, v) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = acct;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -245,6 +254,7 @@ export class Contract {
 				const __w2 = __ut_2[0];
 				const __w3 = __ut_2[1];
 				const __w4 = __ut_2[2];
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32), new __compactRuntime.CompactTypeVector(3, __compactRuntime.CompactTypeField)]), [acct, v]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -272,8 +282,10 @@ export class Contract {
 					} }
 				]);
 				const __w5 = (__w2 + __w4) % __mod;
+				const __result = [__w5, [__w3, __w4]];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeField, new __compactRuntime.CompactTypeVector(2, __compactRuntime.CompactTypeField)]), __result);
 				return {
-					result: [__w5, [__w3, __w4]],
+					result: __result,
 					context
 				};
 			}
@@ -283,7 +295,7 @@ export class Contract {
 			sample: this.impureCircuits.sample
 		};
 	}
-	initialState(context) {
+	async initialState(context) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [{
@@ -325,13 +337,13 @@ import * as __compactRuntime from "@rvcas/midnight/compact";
 export type AccountId = Uint8Array;
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	bump_two(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>;
+	bump_two(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	bump_two(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>;
+	bump_two(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	sample(context: __compactRuntime.CircuitContext<T>, acct: AccountId, v: [bigint, bigint, bigint]): Promise<__compactRuntime.CircuitResults<T, [bigint, [bigint, bigint]]>>;
 };
 export type Ledger = {};
 export declare const pureCircuits: PureCircuits;
@@ -344,7 +356,7 @@ export declare class Contract<
 	circuits: Circuits<T>;
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W);
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
+	initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly bump_two: {

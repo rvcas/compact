@@ -1357,6 +1357,41 @@ export function ownPublicKey<PS>(context: AnyExecutionContext<PS>): { readonly b
   return { bytes: new Uint8Array(context.coinPublicKey ?? new Uint8Array(32)) };
 }
 
+/** Record a circuit's arguments as the proof's input (emitted at the start of impure circuits). */
+export function recordCircuitInput<PS, T>(
+  context: CircuitContext<PS>,
+  codec: CompactType<T>,
+  args: T,
+): void {
+  context.proofData = {
+    ...context.proofData,
+    inputJson: JSON.stringify(encodeAlignedJson(codec, args)),
+  };
+}
+
+/** Record a circuit's return value as the proof's output. */
+export function recordCircuitOutput<PS, T>(
+  context: CircuitContext<PS>,
+  codec: CompactType<T>,
+  result: T,
+): void {
+  context.proofData = {
+    ...context.proofData,
+    outputJson: JSON.stringify(encodeAlignedJson(codec, result)),
+  };
+}
+
+/** Append an executed witness's result to the proof's private transcript. */
+export function recordPrivateOutput<PS, T>(
+  context: CircuitContext<PS>,
+  codec: CompactType<T>,
+  value: T,
+): void {
+  context.proofData.privateTranscriptOutputsJson.push(
+    JSON.stringify(encodeAlignedJson(codec, value)),
+  );
+}
+
 /** Build canonical tagged `ProofPreimage` bytes from a completed `CircuitContext`. */
 export function buildProofPreimage<PS>(
   context: CircuitContext<PS>,

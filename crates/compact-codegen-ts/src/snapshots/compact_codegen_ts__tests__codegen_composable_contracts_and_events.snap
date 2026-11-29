@@ -68,21 +68,21 @@ type ShieldedBurn = {
 type Paused = {};
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): __compactRuntime.CircuitResults<T, []>;
+	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): Promise<__compactRuntime.CircuitResults<T, []>>;
 	register_and_call(context: __compactRuntime.CircuitContext<T>, key: bigint, target: {
 		bytes: Uint8Array;
-	}, v: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): __compactRuntime.CircuitResults<T, [bigint, boolean]>;
+	}, v: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): Promise<__compactRuntime.CircuitResults<T, [bigint, boolean]>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): __compactRuntime.CircuitResults<T, []>;
+	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): Promise<__compactRuntime.CircuitResults<T, []>>;
 	register_and_call(context: __compactRuntime.CircuitContext<T>, key: bigint, target: {
 		bytes: Uint8Array;
-	}, v: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): __compactRuntime.CircuitResults<T, [bigint, boolean]>;
+	}, v: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): Promise<__compactRuntime.CircuitResults<T, [bigint, boolean]>>;
 };
 export type Ledger = {
 	readonly inner: {
@@ -123,9 +123,10 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			relay_add: (context: __compactRuntime.CircuitContext<T>, value: bigint): __compactRuntime.CircuitResults<T, bigint> => {
+			relay_add: async (context: __compactRuntime.CircuitContext<T>, value: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = value;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeField]), [value]);
 				let __w1 = 0n;
 				let __w2 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -263,17 +264,20 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = __w3;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeField, __result);
 				return {
-					result: __w3,
+					result: __result,
 					context
 				};
 			},
-			emit_and_forward: (context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): __compactRuntime.CircuitResults<T, []> => {
+			emit_and_forward: async (context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = nullifier;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
 				const __w2 = amount;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32), new __compactRuntime.CompactTypeUnsignedInteger((1n << 128n) - 1n, 16)]), [nullifier, amount]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 128n, "integer out of range");
@@ -737,20 +741,31 @@ export class Contract<
 					} },
 					{ swap: { n: 0 } }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			register_and_call: (context: __compactRuntime.CircuitContext<T>, key: bigint, target: {
+			register_and_call: async (context: __compactRuntime.CircuitContext<T>, key: bigint, target: {
 				bytes: Uint8Array;
-			}, v: bigint): __compactRuntime.CircuitResults<T, bigint> => {
+			}, v: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = key;
 				const __ut_1 = target.bytes;
 				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w2 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
 				const __w3 = v;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					__compactRuntime.CompactTypeField,
+					__compactRuntime.CompactTypeContract,
+					__compactRuntime.CompactTypeField
+				]), [
+					key,
+					target,
+					v
+				]);
 				__compactRuntime.assert(__w1 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 248n, "integer out of range");
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -1027,15 +1042,18 @@ export class Contract<
 					} },
 					{ swap: { n: 0 } }
 				]);
+				const __result = __w11;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeField, __result);
 				return {
-					result: __w11,
+					result: __result,
 					context
 				};
 			},
-			roundtrip_serialize: (context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): __compactRuntime.CircuitResults<T, [bigint, boolean]> => {
+			roundtrip_serialize: async (context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): Promise<__compactRuntime.CircuitResults<T, [bigint, boolean]>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = x;
 				const __w1 = flag ? 1n : 0n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeUnsignedInteger((1n << 32n) - 1n, 4), __compactRuntime.CompactTypeBoolean]), [x, flag]);
 				__compactRuntime.assert(__w0 < 1n << 32n, "integer out of range");
 				__compactRuntime.assert(__w1 === 0n || __w1 === 1n, "expected boolean value");
 				const __w2 = __w0 >> 8n;
@@ -1108,8 +1126,10 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = [__w31, __w32 !== 0n];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeUnsignedInteger((1n << 32n) - 1n, 4), __compactRuntime.CompactTypeBoolean]), __result);
 				return {
-					result: [__w31, __w32 !== 0n],
+					result: __result,
 					context
 				};
 			}
@@ -1121,9 +1141,9 @@ export class Contract<
 			roundtrip_serialize: this.impureCircuits.roundtrip_serialize
 		};
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>, initial: {
+	async initialState(context: __compactRuntime.ConstructorContext<T>, initial: {
 		bytes: Uint8Array;
-	}): __compactRuntime.ConstructorResult<T> {
+	}): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -1304,9 +1324,10 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			relay_add: (context, value) => {
+			relay_add: async (context, value) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = value;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeField]), [value]);
 				let __w1 = 0n;
 				let __w2 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -1444,17 +1465,20 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = __w3;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeField, __result);
 				return {
-					result: __w3,
+					result: __result,
 					context
 				};
 			},
-			emit_and_forward: (context, nullifier, amount) => {
+			emit_and_forward: async (context, nullifier, amount) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = nullifier;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
 				const __w2 = amount;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32), new __compactRuntime.CompactTypeUnsignedInteger((1n << 128n) - 1n, 16)]), [nullifier, amount]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 128n, "integer out of range");
@@ -1918,18 +1942,29 @@ export class Contract {
 					} },
 					{ swap: { n: 0 } }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			register_and_call: (context, key, target, v) => {
+			register_and_call: async (context, key, target, v) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = key;
 				const __ut_1 = target.bytes;
 				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w2 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
 				const __w3 = v;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					__compactRuntime.CompactTypeField,
+					__compactRuntime.CompactTypeContract,
+					__compactRuntime.CompactTypeField
+				]), [
+					key,
+					target,
+					v
+				]);
 				__compactRuntime.assert(__w1 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 248n, "integer out of range");
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -2206,15 +2241,18 @@ export class Contract {
 					} },
 					{ swap: { n: 0 } }
 				]);
+				const __result = __w11;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeField, __result);
 				return {
-					result: __w11,
+					result: __result,
 					context
 				};
 			},
-			roundtrip_serialize: (context, x, flag) => {
+			roundtrip_serialize: async (context, x, flag) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = x;
 				const __w1 = flag ? 1n : 0n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeUnsignedInteger((1n << 32n) - 1n, 4), __compactRuntime.CompactTypeBoolean]), [x, flag]);
 				__compactRuntime.assert(__w0 < 1n << 32n, "integer out of range");
 				__compactRuntime.assert(__w1 === 0n || __w1 === 1n, "expected boolean value");
 				const __w2 = __w0 >> 8n;
@@ -2287,8 +2325,10 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = [__w31, __w32 !== 0n];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeUnsignedInteger((1n << 32n) - 1n, 4), __compactRuntime.CompactTypeBoolean]), __result);
 				return {
-					result: [__w31, __w32 !== 0n],
+					result: __result,
 					context
 				};
 			}
@@ -2300,7 +2340,7 @@ export class Contract {
 			roundtrip_serialize: this.impureCircuits.roundtrip_serialize
 		};
 	}
-	initialState(context, initial) {
+	async initialState(context, initial) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -2444,21 +2484,21 @@ export const artifacts = {
 import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): __compactRuntime.CircuitResults<T, []>;
+	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): Promise<__compactRuntime.CircuitResults<T, []>>;
 	register_and_call(context: __compactRuntime.CircuitContext<T>, key: bigint, target: {
 		bytes: Uint8Array;
-	}, v: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): __compactRuntime.CircuitResults<T, [bigint, boolean]>;
+	}, v: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): Promise<__compactRuntime.CircuitResults<T, [bigint, boolean]>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): __compactRuntime.CircuitResults<T, []>;
+	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	emit_and_forward(context: __compactRuntime.CircuitContext<T>, nullifier: Uint8Array, amount: bigint): Promise<__compactRuntime.CircuitResults<T, []>>;
 	register_and_call(context: __compactRuntime.CircuitContext<T>, key: bigint, target: {
 		bytes: Uint8Array;
-	}, v: bigint): __compactRuntime.CircuitResults<T, bigint>;
-	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): __compactRuntime.CircuitResults<T, [bigint, boolean]>;
+	}, v: bigint): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	roundtrip_serialize(context: __compactRuntime.CircuitContext<T>, x: bigint, flag: boolean): Promise<__compactRuntime.CircuitResults<T, [bigint, boolean]>>;
 };
 export type Ledger = {
 	readonly inner: {
@@ -2490,7 +2530,7 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>, initial: {
 		bytes: Uint8Array;
-	}): __compactRuntime.ConstructorResult<T>;
+	}): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly relay_add: {

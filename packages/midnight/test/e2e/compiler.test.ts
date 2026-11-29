@@ -32,8 +32,9 @@ import {
   createProver as createWasmUnifiedProver,
   deployContract as deployWasmContract,
 } from "../../src/index-wasm.js";
+import { ecAdd, ecMulGenerator, type JubjubPoint } from "../../src/compact-node.js";
 import { createFsZkConfigProvider } from "../../src/node.js";
-import type { ArtifactManifest } from "../../src/providers.js";
+import type { ArtifactManifest, ProverHandle } from "../../src/providers.js";
 import {
   createContractSimulator as createNodeSimulator,
   createLocalNetwork as createNodeLocalNetwork,
@@ -67,6 +68,49 @@ const RUNTIME_TARGETS = [
       }),
   },
 ] as const;
+
+const LEDGER_TARGETS = [
+  {
+    label: "node",
+    bundleUrl: RUNTIME_TARGETS[0].bundleUrl,
+    createNetwork: createNodeLocalNetwork,
+    deploy: deployNodeContract,
+    connect: connectNodeContract,
+    makeProver: (mod: { artifacts: ArtifactManifest }) =>
+      createNodeUnifiedProver(mod, { unsafeTestParams: true }),
+  },
+  {
+    label: "wasm",
+    bundleUrl: RUNTIME_TARGETS[1].bundleUrl,
+    createNetwork: createWasmLocalNetwork,
+    deploy: deployWasmContract,
+    connect: connectWasmContract,
+    makeProver: (_mod: { artifacts: ArtifactManifest }, outDir: string) =>
+      createWasmUnifiedProver(createFsZkConfigProvider(outDir), { unsafeTestParams: true }),
+  },
+] as const;
+
+type ProofIoWitnesses = {
+  secret_point: (ctx: { privateState: object }) => [object, JubjubPoint];
+  secret_scalar: (ctx: { privateState: object }) => [object, bigint];
+};
+
+const proofIoWitnesses: ProofIoWitnesses = {
+  secret_point: ({ privateState }) => [privateState, ecMulGenerator(7n)],
+  secret_scalar: ({ privateState }) => [privateState, 10n],
+};
+
+/** Witness-check, prove, and verify one simulated call's proof preimage. */
+async function expectProves(
+  prover: ProverHandle,
+  preimageBytes: Uint8Array,
+  circuitId: string,
+): Promise<void> {
+  const skips = await prover.check(preimageBytes, circuitId);
+  expect(skips.every((s) => s === null)).toBe(true);
+  const proved = await prover.prove(preimageBytes, circuitId);
+  expect(await prover.verify(proved.proofBytes, circuitId, proved.publicInputs)).toBe(true);
+}
 
 function compileContract(sourceRelPath: string, outDir: string, runtimeSpecifier: string): void {
   mkdirSync(outDir, { recursive: true });
@@ -126,7 +170,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         expect(mod.artifacts.increment?.ir).toBeInstanceOf(URL);
 
         // Zero `engine` setup required — conditional exports auto-bind Node/WASM.
-        const sim = target.createSimulator({
+        const sim = await target.createSimulator({
           contract: new mod.Contract({}),
           ledger: mod.ledger,
           initialPrivateState: {},
@@ -134,12 +178,12 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
 
         expect(sim.getLedger().round).toBe(0n);
 
-        const step1 = sim.call("increment");
+        const step1 = await sim.call("increment");
         expect(step1.result).toEqual([]);
         expect(step1.ledger.round).toBe(1n);
         expect(step1.gas.computeTimePs).toBeGreaterThan(0n);
 
-        const step2 = sim.call("increment");
+        const step2 = await sim.call("increment");
         expect(step2.ledger.round).toBe(2n);
 
         // Single unified `createProver` handles witness check, keygen, proving, and verification.
@@ -175,12 +219,12 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
       Contract: new (witnesses: Record<string, never>) => any;
       ledger: (state: any) => { readonly round: bigint };
     };
-    const sim = createNodeSimulator({
+    const sim = await createNodeSimulator({
       contract: new mod.Contract({}),
       ledger: mod.ledger,
       initialPrivateState: {},
     });
-    const step1 = sim.call("increment");
+    const step1 = await sim.call("increment");
 
     // Simulate Vite/Next/Cloudflare serving content-hashed static assets over HTTP.
     const server = createServer((req, res) => {
@@ -219,28 +263,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
   test("deploys, proves, calls, and reconnects examples/counter.compact against a real Midnight v9 LocalNetwork on both Node (napi-rs) and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-ledger-v9-"));
     try {
-      const targets = [
-        {
-          label: "node",
-          bundleUrl: RUNTIME_TARGETS[0].bundleUrl,
-          createNetwork: createNodeLocalNetwork,
-          deploy: deployNodeContract,
-          connect: connectNodeContract,
-          makeProver: (mod: { artifacts: ArtifactManifest }) =>
-            createNodeUnifiedProver(mod, { unsafeTestParams: true }),
-        },
-        {
-          label: "wasm",
-          bundleUrl: RUNTIME_TARGETS[1].bundleUrl,
-          createNetwork: createWasmLocalNetwork,
-          deploy: deployWasmContract,
-          connect: connectWasmContract,
-          makeProver: (_mod: { artifacts: ArtifactManifest }, outDir: string) =>
-            createWasmUnifiedProver(createFsZkConfigProvider(outDir), { unsafeTestParams: true }),
-        },
-      ] as const;
-
-      for (const t of targets) {
+      for (const t of LEDGER_TARGETS) {
         const outDir = join(tmpRoot, t.label);
         compileContract("examples/counter.compact", outDir, t.bundleUrl);
 
@@ -320,7 +343,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
           private$secret_key: ({ privateState }) => [privateState, privateState.secretKey],
         });
 
-        const sim = target.createSimulator({
+        const sim = await target.createSimulator({
           contract,
           ledger: mod.ledger,
           initialPrivateState: { secretKey: aliceSk },
@@ -335,33 +358,156 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         expect(alicePk).not.toEqual(mod.pureCircuits.public_key(bobSk));
 
         // get() returns Maybe.some(42n).
-        const got1 = sim.call("get");
+        const got1 = await sim.call("get");
         expect(got1.result).toEqual({ is_some: true, value: 42n });
 
         // Calling set() while already set fails the Compact assert.
-        expect(() => sim.call("set", 99n)).toThrow("set: attempted to overwrite recorded value");
+        await expect(sim.call("set", 99n)).rejects.toThrow(
+          "set: attempted to overwrite recorded value",
+        );
 
         // Bob cannot clear Alice's value.
         sim.setPrivateState({ secretKey: bobSk });
-        expect(() => sim.call("clear")).toThrow(
+        await expect(sim.call("clear")).rejects.toThrow(
           "clear: attempted clear without proper authorization",
         );
 
         // Alice clears the value -> state becomes unset.
         sim.setPrivateState({ secretKey: aliceSk });
-        sim.call("clear");
-        expect(sim.call("get").result).toEqual({ is_some: false, value: 0n });
+        await sim.call("clear");
+        expect((await sim.call("get")).result).toEqual({ is_some: false, value: 0n });
 
         // Now Bob can set a new value (99n) and becomes the new authority.
         sim.setPrivateState({ secretKey: bobSk });
-        sim.call("set", 99n);
+        await sim.call("set", 99n);
         expect(sim.getLedger().value).toBe(99n);
-        expect(sim.call("get").result).toEqual({ is_some: true, value: 99n });
+        expect((await sim.call("get")).result).toEqual({ is_some: true, value: 99n });
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test("proves circuits with arguments, return values, and witness results (examples/tiny.compact) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-tiny-proofs-"));
+    try {
+      for (const target of RUNTIME_TARGETS) {
+        const outDir = join(tmpRoot, target.label);
+        compileContract("examples/tiny.compact", outDir, target.bundleUrl);
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+          Contract: new (witnesses: {
+            private$secret_key: (ctx: {
+              privateState: { secretKey: Uint8Array };
+            }) => [{ secretKey: Uint8Array }, Uint8Array];
+          }) => any;
+          ledger: (state: any) => { readonly value: bigint };
+          artifacts: ArtifactManifest;
+        };
+        const sim = await target.createSimulator({
+          contract: new mod.Contract({
+            private$secret_key: ({ privateState }) => [privateState, privateState.secretKey],
+          }),
+          ledger: mod.ledger,
+          initialPrivateState: { secretKey: new Uint8Array(32).fill(0xaa) },
+          constructorArgs: [42n],
+        });
+        const prover = target.makeProver(mod, outDir);
+
+        // Return value (Maybe<Field>), no arguments.
+        const got = await sim.call("get");
+        expect(got.result).toEqual({ is_some: true, value: 42n });
+        await expectProves(prover, got.preimageBytes, "get");
+
+        // Witness result feeding an authorization check.
+        await expectProves(prover, (await sim.call("clear")).preimageBytes, "clear");
+
+        // Argument plus witness result.
+        const set = await sim.call("set", 7n);
+        expect(set.ledger.value).toBe(7n);
+        await expectProves(prover, set.preimageBytes, "set");
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 300_000);
+
+  test("proves curve-point, opaque, and byte arguments/results plus curve-point witnesses (examples/proof_io.compact) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-proof-io-"));
+    try {
+      const p = ecMulGenerator(5n);
+      for (const target of RUNTIME_TARGETS) {
+        const outDir = join(tmpRoot, target.label);
+        compileContract("examples/proof_io.compact", outDir, target.bundleUrl);
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+          Contract: new (witnesses: ProofIoWitnesses) => any;
+          ledger: (state: any) => { readonly total: bigint };
+          artifacts: ArtifactManifest;
+        };
+        const sim = await target.createSimulator({
+          contract: new mod.Contract(proofIoWitnesses),
+          ledger: mod.ledger,
+          initialPrivateState: {},
+        });
+        const prover = target.makeProver(mod, outDir);
+
+        const doubled = await sim.call("double_point", p);
+        expect(doubled.result).toEqual(ecAdd(p, p));
+        await expectProves(prover, doubled.preimageBytes, "double_point");
+
+        const shifted = await sim.call("add_secret_point", p);
+        expect(shifted.result).toEqual(ecMulGenerator(12n));
+        await expectProves(prover, shifted.preimageBytes, "add_secret_point");
+
+        const sum = await sim.call("scaled_sum", 3n, 4n, "label");
+        expect(sum.result).toBe(43n);
+        await expectProves(prover, sum.preimageBytes, "scaled_sum");
+
+        const hashed = await sim.call(
+          "hash_bytes",
+          new Uint8Array(32).fill(1),
+          new Uint8Array(20).fill(2),
+        );
+        expect(hashed.result).toHaveLength(32);
+        await expectProves(prover, hashed.preimageBytes, "hash_bytes");
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 300_000);
+
+  test("calls circuits with arguments and witnesses on a real Midnight v9 LocalNetwork (examples/proof_io.compact) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-proof-io-ledger-"));
+    try {
+      const p = ecMulGenerator(5n);
+      for (const t of LEDGER_TARGETS) {
+        const outDir = join(tmpRoot, t.label);
+        compileContract("examples/proof_io.compact", outDir, t.bundleUrl);
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+          Contract: new (witnesses: ProofIoWitnesses) => any;
+          ledger: (state: any) => { readonly total: bigint; readonly calls: bigint };
+          artifacts: ArtifactManifest;
+        };
+        const network = t.createNetwork();
+        const deployed = await t.deploy(mod, {
+          network,
+          prover: t.makeProver(mod, outDir),
+          witnesses: proofIoWitnesses,
+        });
+
+        const sum = await deployed.call.scaled_sum(3n, 4n, "label");
+        expect(sum.finalized?.status).toBe("succeed");
+        expect(sum.result).toBe(43n);
+        expect(sum.ledger.total).toBe(43n);
+
+        const doubled = await deployed.call.double_point(p);
+        expect(doubled.finalized?.status).toBe("succeed");
+        expect(doubled.result).toEqual(ecAdd(p, p));
+        expect(doubled.ledger.calls).toBe(2n);
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 300_000);
 
   test("compiles and executes examples/adt_showcase.compact (nested Maps, Counters, Lists, Sets, resetToDefault) on both Node and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-adt-"));
@@ -419,21 +565,21 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         expect(mod.pureCircuits.check_bounds(3n, 5n, 20n)).toBe(true);
         expect(mod.pureCircuits.check_bounds(3n, 5n, 10n)).toBe(false);
 
-        const sim = target.createSimulator({
+        const sim = await target.createSimulator({
           contract: new mod.Contract({}),
           ledger: mod.ledger,
           initialPrivateState: {},
         });
 
         // Nested Map<Boolean, Map<Field, Counter>> with increment(2 * 3) = 6n
-        sim.call("init_nested");
+        await sim.call("init_nested");
         const l1 = sim.getLedger();
         expect(l1.nested.size()).toBe(2n);
         expect(l1.nested.lookup(true).lookup(1n)).toBe(0n);
         expect(l1.nested.lookup(false).lookup(2n)).toBe(6n);
 
         // Vector<3, Field> -> List<Field> pushFront
-        const batch = sim.call("enqueue_batch", [10n, 20n, 30n]);
+        const batch = await sim.call("enqueue_batch", [10n, 20n, 30n]);
         expect(batch.result).toBe(3n);
         expect(batch.ledger.queue.length()).toBe(3n);
         expect(batch.ledger.queue.head()).toEqual({
@@ -442,7 +588,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         });
 
         // Range loop seeding Map<Field, Counter> and Set<Field>
-        sim.call("seed_range");
+        await sim.call("seed_range");
         const l2 = sim.getLedger();
         expect(l2.balances.size()).toBe(4n);
         expect(l2.balances.lookup(3n)).toBe(0n);
@@ -451,7 +597,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         expect(l2.members.member(99n)).toBe(false);
 
         // Map<Field, List<Field>> via insertDefault + pushFront + popFront on global queue
-        const managed = sim.call("manage_queue", 7n, 777n);
+        const managed = await sim.call("manage_queue", 7n, 777n);
         expect(managed.result).toEqual({ is_some: true, value: 777n });
         expect(managed.ledger.queues_by_key.member(7n)).toBe(true);
         expect(managed.ledger.queues_by_key.lookup(7n).head()).toEqual({
@@ -461,7 +607,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         expect(managed.ledger.queue.length()).toBe(2n);
 
         // resetToDefault clears every ADT back to empty
-        sim.call("reset_all");
+        await sim.call("reset_all");
         const l3 = sim.getLedger();
         expect(l3.balances.isEmpty()).toBe(true);
         expect(l3.nested.isEmpty()).toBe(true);

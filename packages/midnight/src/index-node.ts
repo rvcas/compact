@@ -59,7 +59,7 @@ export async function deployContract<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[] = readonly unknown[],
 >(
@@ -77,7 +77,7 @@ export async function connectContract<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[] = readonly unknown[],
 >(

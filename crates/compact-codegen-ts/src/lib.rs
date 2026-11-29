@@ -888,7 +888,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             let mut res_args = ArenaVec::with_capacity_in(2, self);
             res_args.push(self.ts_type_ref("T", None));
             res_args.push(self.hir_type_to_ts(&circuit.ret_type));
-            self.ts_runtime_type("CircuitResults", Some(res_args))
+            self.ts_promise(self.ts_runtime_type("CircuitResults", Some(res_args)))
         } else {
             self.hir_type_to_ts(&circuit.ret_type)
         };
@@ -908,6 +908,13 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             Some(self.ts_type_annotation(ret_ty)),
             self,
         )
+    }
+
+    /// Circuits and `initialState` are async so cross-contract calls can await.
+    fn ts_promise(&self, inner: TSType<'a>) -> TSType<'a> {
+        let mut args = ArenaVec::with_capacity_in(1, self);
+        args.push(inner);
+        self.ts_type_ref("Promise", Some(args))
     }
 
     fn ts_method_sig(
@@ -1728,10 +1735,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let body = FunctionBody::boxed(SPAN, ArenaVec::new_in(self), stmts, self);
         Expression::new_arrow_function_expression(
             self.oxc_span(circuit.span),
-            false,
+            true,
             None,
             formal_params,
-            Some(self.ts_type_annotation(self.ts_runtime_type("CircuitResults", Some(res_targs)))),
+            Some(self.ts_type_annotation(
+                self.ts_promise(self.ts_runtime_type("CircuitResults", Some(res_targs))),
+            )),
             ArrowFunctionBody::FunctionBody(body),
             self,
         )
@@ -1797,10 +1806,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let body = FunctionBody::boxed(SPAN, ArenaVec::new_in(self), stmts, self);
         Expression::new_arrow_function_expression(
             self.oxc_span(circuit.span),
-            false,
+            true,
             None,
             formal_params,
-            Some(self.ts_type_annotation(self.ts_runtime_type("CircuitResults", Some(res_targs)))),
+            Some(self.ts_type_annotation(
+                self.ts_promise(self.ts_runtime_type("CircuitResults", Some(res_targs))),
+            )),
             ArrowFunctionBody::FunctionBody(body),
             self,
         )
@@ -2123,7 +2134,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
 
         let mut ret_targs = ArenaVec::with_capacity_in(1, self);
         ret_targs.push(self.ts_type_ref("T", None));
-        let ret_ty = self.ts_runtime_type("ConstructorResult", Some(ret_targs));
+        let ret_ty = self.ts_promise(self.ts_runtime_type("ConstructorResult", Some(ret_targs)));
 
         let mut stmts = ArenaVec::new_in(self);
         let mut slotted: Vec<(u32, &compact_hir::LedgerField)> = self
@@ -2188,7 +2199,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             FunctionType::FunctionExpression,
             None,
             false,
-            false,
+            true,
             false,
             None,
             None,

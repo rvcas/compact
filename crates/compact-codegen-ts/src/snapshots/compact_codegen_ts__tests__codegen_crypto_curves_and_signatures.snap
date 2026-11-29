@@ -103,22 +103,22 @@ type JubjubSchnorrHashInput_2 = {
 };
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): __compactRuntime.CircuitResults<T, boolean>;
-	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array>;
-	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): __compactRuntime.CircuitResults<T, boolean>;
-	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): __compactRuntime.CircuitResults<T, boolean>;
-	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): __compactRuntime.CircuitResults<T, bigint>;
+	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>>;
+	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): Promise<__compactRuntime.CircuitResults<T, bigint>>;
 };
 export type PureCircuits = {
 	secp256k1EthereumAddress(pk: __compactRuntime.Secp256k1Point): Uint8Array;
 };
 export type Circuits<T> = {
-	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): __compactRuntime.CircuitResults<T, boolean>;
-	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array>;
-	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): __compactRuntime.CircuitResults<T, boolean>;
-	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): __compactRuntime.CircuitResults<T, boolean>;
-	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): __compactRuntime.CircuitResults<T, bigint>;
-	secp256k1EthereumAddress(context: __compactRuntime.CircuitContext<T>, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array>;
+	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>>;
+	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	secp256k1EthereumAddress(context: __compactRuntime.CircuitContext<T>, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>>;
 };
 export type Ledger = {
 	readonly verified_eth_address: Uint8Array;
@@ -633,7 +633,7 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			verify_jubjub_schnorr: (context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): __compactRuntime.CircuitResults<T, boolean> => {
+			verify_jubjub_schnorr: async (context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): Promise<__compactRuntime.CircuitResults<T, boolean>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msg;
 				const __w0 = __ut_1[0];
@@ -642,6 +642,15 @@ export class Contract<
 				const __w2 = __ut_2.announcement;
 				const __w3 = __ut_2.response;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeVector(2, __compactRuntime.CompactTypeField),
+					new __compactRuntime.CompactTypeStruct([["announcement", __compactRuntime.CompactTypeJubjubPoint], ["response", __compactRuntime.CompactTypeField]]),
+					__compactRuntime.CompactTypeJubjubPoint
+				]), [
+					msg,
+					sig,
+					pk
+				]);
 				const __w5 = __compactRuntime.constructJubjubPoint(0n, 1n);
 				const __w6 = __w4 === __w5 ? 1n : 0n;
 				const __w7 = __w6 === 0n ? 1n : 0n;
@@ -721,12 +730,14 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = 1n !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: 1n !== 0n,
+					result: __result,
 					context
 				};
 			},
-			verify_secp256k1_and_eth: (context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array> => {
+			verify_secp256k1_and_eth: async (context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msgHash;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -735,6 +746,19 @@ export class Contract<
 				const __w2 = __ut_2.r;
 				const __w3 = __ut_2.s;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeStruct([["r", new __compactRuntime.CompactTypeSplitField(24, 8)], ["s", new __compactRuntime.CompactTypeSplitField(24, 8)]]),
+					new __compactRuntime.CompactTypeStruct([
+						["x", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["y", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["identity", __compactRuntime.CompactTypeBoolean]
+					])
+				]), [
+					msgHash,
+					sig,
+					pk
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __w5 = __compactRuntime.bigIntToLeBytes(0n, 32);
@@ -1491,16 +1515,18 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = (() => {
+					const __out = new Uint8Array(20);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w283, 20), 0);
+					return __out;
+				})();
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeBytes(20), __result);
 				return {
-					result: (() => {
-						const __out = new Uint8Array(20);
-						__out.set(__compactRuntime.bigIntToLeBytes(__w283, 20), 0);
-						return __out;
-					})(),
+					result: __result,
 					context
 				};
 			},
-			verify_secp256r1: (context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): __compactRuntime.CircuitResults<T, boolean> => {
+			verify_secp256r1: async (context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): Promise<__compactRuntime.CircuitResults<T, boolean>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msgHash;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -1509,6 +1535,19 @@ export class Contract<
 				const __w2 = __ut_2.r;
 				const __w3 = __ut_2.s;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeStruct([["r", new __compactRuntime.CompactTypeSplitField(24, 8)], ["s", new __compactRuntime.CompactTypeSplitField(24, 8)]]),
+					new __compactRuntime.CompactTypeStruct([
+						["x", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["y", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["identity", __compactRuntime.CompactTypeBoolean]
+					])
+				]), [
+					msgHash,
+					sig,
+					pk
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __w5 = __compactRuntime.bigIntToLeBytes(0n, 32);
@@ -1756,12 +1795,14 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = 1n !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: 1n !== 0n,
+					result: __result,
 					context
 				};
 			},
-			verify_ed25519: (context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): __compactRuntime.CircuitResults<T, boolean> => {
+			verify_ed25519: async (context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): Promise<__compactRuntime.CircuitResults<T, boolean>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msg;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -1770,6 +1811,15 @@ export class Contract<
 				const __w2 = __ut_2.r;
 				const __w3 = __ut_2.s;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeStruct([["r", new __compactRuntime.CompactTypeStruct([["x", new __compactRuntime.CompactTypeSplitField(24, 8)], ["y", new __compactRuntime.CompactTypeSplitField(24, 8)]])], ["s", new __compactRuntime.CompactTypeSplitField(26, 7)]]),
+					new __compactRuntime.CompactTypeStruct([["x", new __compactRuntime.CompactTypeSplitField(24, 8)], ["y", new __compactRuntime.CompactTypeSplitField(24, 8)]])
+				]), [
+					msg,
+					sig,
+					pk
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __w5 = __compactRuntime.jubjubPointX(__w4);
@@ -2209,18 +2259,29 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = 1n !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: 1n !== 0n,
+					result: __result,
 					context
 				};
 			},
-			foreign_field_and_hashes: (context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): __compactRuntime.CircuitResults<T, bigint> => {
+			foreign_field_and_hashes: async (context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): Promise<__compactRuntime.CircuitResults<T, bigint>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = a;
 				const __w1 = b;
 				const __ut_1 = payload;
 				const __w2 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w3 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeSplitField(24, 8),
+					new __compactRuntime.CompactTypeSplitField(24, 8),
+					new __compactRuntime.CompactTypeBytes(32)
+				]), [
+					a,
+					b,
+					payload
+				]);
 				__compactRuntime.assert(__w2 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w3 < 1n << 248n, "integer out of range");
 				const __w4 = (__w0 + __w1) % __mod;
@@ -2417,8 +2478,10 @@ export class Contract<
 				__w18 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 24));
 				__w19 = __compactRuntime.leBytesToBigInt(__la_4_0_2.subarray(0, 8));
 				__w17 = __w18;
+				const __result = __w17;
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeSplitField(24, 8), __result);
 				return {
-					result: __w17,
+					result: __result,
 					context
 				};
 			}
@@ -2429,7 +2492,7 @@ export class Contract<
 			verify_secp256r1: this.impureCircuits.verify_secp256r1,
 			verify_ed25519: this.impureCircuits.verify_ed25519,
 			foreign_field_and_hashes: this.impureCircuits.foreign_field_and_hashes,
-			secp256k1EthereumAddress: (context: __compactRuntime.CircuitContext<T>, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array> => {
+			secp256k1EthereumAddress: async (context: __compactRuntime.CircuitContext<T>, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>> => {
 				return {
 					result: pureCircuits.secp256k1EthereumAddress(pk),
 					context
@@ -2437,7 +2500,7 @@ export class Contract<
 			}
 		};
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+	async initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -3277,7 +3340,7 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			verify_jubjub_schnorr: (context, msg, sig, pk) => {
+			verify_jubjub_schnorr: async (context, msg, sig, pk) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msg;
 				const __w0 = __ut_1[0];
@@ -3286,6 +3349,15 @@ export class Contract {
 				const __w2 = __ut_2.announcement;
 				const __w3 = __ut_2.response;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeVector(2, __compactRuntime.CompactTypeField),
+					new __compactRuntime.CompactTypeStruct([["announcement", __compactRuntime.CompactTypeJubjubPoint], ["response", __compactRuntime.CompactTypeField]]),
+					__compactRuntime.CompactTypeJubjubPoint
+				]), [
+					msg,
+					sig,
+					pk
+				]);
 				const __w5 = __compactRuntime.constructJubjubPoint(0n, 1n);
 				const __w6 = __w4 === __w5 ? 1n : 0n;
 				const __w7 = __w6 === 0n ? 1n : 0n;
@@ -3365,12 +3437,14 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = 1n !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: 1n !== 0n,
+					result: __result,
 					context
 				};
 			},
-			verify_secp256k1_and_eth: (context, msgHash, sig, pk) => {
+			verify_secp256k1_and_eth: async (context, msgHash, sig, pk) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msgHash;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -3379,6 +3453,19 @@ export class Contract {
 				const __w2 = __ut_2.r;
 				const __w3 = __ut_2.s;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeStruct([["r", new __compactRuntime.CompactTypeSplitField(24, 8)], ["s", new __compactRuntime.CompactTypeSplitField(24, 8)]]),
+					new __compactRuntime.CompactTypeStruct([
+						["x", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["y", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["identity", __compactRuntime.CompactTypeBoolean]
+					])
+				]), [
+					msgHash,
+					sig,
+					pk
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __w5 = __compactRuntime.bigIntToLeBytes(0n, 32);
@@ -4135,16 +4222,18 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = (() => {
+					const __out = new Uint8Array(20);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w283, 20), 0);
+					return __out;
+				})();
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeBytes(20), __result);
 				return {
-					result: (() => {
-						const __out = new Uint8Array(20);
-						__out.set(__compactRuntime.bigIntToLeBytes(__w283, 20), 0);
-						return __out;
-					})(),
+					result: __result,
 					context
 				};
 			},
-			verify_secp256r1: (context, msgHash, sig, pk) => {
+			verify_secp256r1: async (context, msgHash, sig, pk) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msgHash;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -4153,6 +4242,19 @@ export class Contract {
 				const __w2 = __ut_2.r;
 				const __w3 = __ut_2.s;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeStruct([["r", new __compactRuntime.CompactTypeSplitField(24, 8)], ["s", new __compactRuntime.CompactTypeSplitField(24, 8)]]),
+					new __compactRuntime.CompactTypeStruct([
+						["x", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["y", new __compactRuntime.CompactTypeSplitField(24, 8)],
+						["identity", __compactRuntime.CompactTypeBoolean]
+					])
+				]), [
+					msgHash,
+					sig,
+					pk
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __w5 = __compactRuntime.bigIntToLeBytes(0n, 32);
@@ -4400,12 +4502,14 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = 1n !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: 1n !== 0n,
+					result: __result,
 					context
 				};
 			},
-			verify_ed25519: (context, msg, sig, pk) => {
+			verify_ed25519: async (context, msg, sig, pk) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = msg;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -4414,6 +4518,15 @@ export class Contract {
 				const __w2 = __ut_2.r;
 				const __w3 = __ut_2.s;
 				const __w4 = pk;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeStruct([["r", new __compactRuntime.CompactTypeStruct([["x", new __compactRuntime.CompactTypeSplitField(24, 8)], ["y", new __compactRuntime.CompactTypeSplitField(24, 8)]])], ["s", new __compactRuntime.CompactTypeSplitField(26, 7)]]),
+					new __compactRuntime.CompactTypeStruct([["x", new __compactRuntime.CompactTypeSplitField(24, 8)], ["y", new __compactRuntime.CompactTypeSplitField(24, 8)]])
+				]), [
+					msg,
+					sig,
+					pk
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				const __w5 = __compactRuntime.jubjubPointX(__w4);
@@ -4853,18 +4966,29 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = 1n !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: 1n !== 0n,
+					result: __result,
 					context
 				};
 			},
-			foreign_field_and_hashes: (context, a, b, payload) => {
+			foreign_field_and_hashes: async (context, a, b, payload) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = a;
 				const __w1 = b;
 				const __ut_1 = payload;
 				const __w2 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w3 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeSplitField(24, 8),
+					new __compactRuntime.CompactTypeSplitField(24, 8),
+					new __compactRuntime.CompactTypeBytes(32)
+				]), [
+					a,
+					b,
+					payload
+				]);
 				__compactRuntime.assert(__w2 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w3 < 1n << 248n, "integer out of range");
 				const __w4 = (__w0 + __w1) % __mod;
@@ -5061,8 +5185,10 @@ export class Contract {
 				__w18 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 24));
 				__w19 = __compactRuntime.leBytesToBigInt(__la_4_0_2.subarray(0, 8));
 				__w17 = __w18;
+				const __result = __w17;
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeSplitField(24, 8), __result);
 				return {
-					result: __w17,
+					result: __result,
 					context
 				};
 			}
@@ -5073,7 +5199,7 @@ export class Contract {
 			verify_secp256r1: this.impureCircuits.verify_secp256r1,
 			verify_ed25519: this.impureCircuits.verify_ed25519,
 			foreign_field_and_hashes: this.impureCircuits.foreign_field_and_hashes,
-			secp256k1EthereumAddress: (context, pk) => {
+			secp256k1EthereumAddress: async (context, pk) => {
 				return {
 					result: pureCircuits.secp256k1EthereumAddress(pk),
 					context
@@ -5081,7 +5207,7 @@ export class Contract {
 			}
 		};
 	}
-	initialState(context) {
+	async initialState(context) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -5413,22 +5539,22 @@ type Ed25519Signature = {
 };
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): __compactRuntime.CircuitResults<T, boolean>;
-	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array>;
-	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): __compactRuntime.CircuitResults<T, boolean>;
-	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): __compactRuntime.CircuitResults<T, boolean>;
-	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): __compactRuntime.CircuitResults<T, bigint>;
+	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>>;
+	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): Promise<__compactRuntime.CircuitResults<T, bigint>>;
 };
 export type PureCircuits = {
 	secp256k1EthereumAddress(pk: __compactRuntime.Secp256k1Point): Uint8Array;
 };
 export type Circuits<T> = {
-	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): __compactRuntime.CircuitResults<T, boolean>;
-	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array>;
-	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): __compactRuntime.CircuitResults<T, boolean>;
-	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): __compactRuntime.CircuitResults<T, boolean>;
-	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): __compactRuntime.CircuitResults<T, bigint>;
-	secp256k1EthereumAddress(context: __compactRuntime.CircuitContext<T>, pk: __compactRuntime.Secp256k1Point): __compactRuntime.CircuitResults<T, Uint8Array>;
+	verify_jubjub_schnorr(context: __compactRuntime.CircuitContext<T>, msg: [bigint, bigint], sig: JubjubSchnorrSignature, pk: __compactRuntime.JubjubPoint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_secp256k1_and_eth(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256k1EcdsaSignature, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>>;
+	verify_secp256r1(context: __compactRuntime.CircuitContext<T>, msgHash: Uint8Array, sig: Secp256r1EcdsaSignature, pk: __compactRuntime.Secp256r1Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	verify_ed25519(context: __compactRuntime.CircuitContext<T>, msg: Uint8Array, sig: Ed25519Signature, pk: __compactRuntime.Curve25519Point): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	foreign_field_and_hashes(context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, payload: Uint8Array): Promise<__compactRuntime.CircuitResults<T, bigint>>;
+	secp256k1EthereumAddress(context: __compactRuntime.CircuitContext<T>, pk: __compactRuntime.Secp256k1Point): Promise<__compactRuntime.CircuitResults<T, Uint8Array>>;
 };
 export type Ledger = {
 	readonly verified_eth_address: Uint8Array;
@@ -5450,7 +5576,7 @@ export declare class Contract<
 	circuits: Circuits<T>;
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W);
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
+	initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly verify_jubjub_schnorr: {

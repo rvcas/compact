@@ -49,14 +49,17 @@ export interface ContractModule<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[] = readonly unknown[],
 > {
   readonly Contract: new (witnesses: W) => {
     readonly witnesses: W;
     readonly impureCircuits: C;
-    initialState(context: ConstructorContext<PS>, ...args: InitArgs): ConstructorResult<PS>;
+    initialState(
+      context: ConstructorContext<PS>,
+      ...args: InitArgs
+    ): Promise<ConstructorResult<PS>>;
   };
   readonly ledger: (state: StateValue) => L;
   readonly artifacts?: ArtifactManifest;
@@ -79,12 +82,12 @@ export type BoundCircuits<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 > = {
   readonly [K in keyof C & string]: (
     ...args: Parameters<C[K]> extends [CircuitContext<PS>, ...infer Rest] ? Rest : never
-  ) => Promise<CallTxResult<PS, L, ReturnType<C[K]>["result"]>>;
+  ) => Promise<CallTxResult<PS, L, Awaited<ReturnType<C[K]>>["result"]>>;
 };
 
 /** Connected handle to a deployed Midnight contract with typed `call.<circuit>(...)` methods. */
@@ -93,7 +96,7 @@ export interface DeployedContract<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 > {
   /** Lowercase 64-char hex Midnight contract address. */
@@ -172,7 +175,7 @@ export function connectContractWithEngine<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[],
 >(
@@ -227,7 +230,7 @@ export function connectContractWithEngine<
         engine,
       });
 
-      const out = fn(ctx, ...args);
+      const out = await fn(ctx, ...args);
       const verifiedOpsJson = out.context.proofData.verifiedOpsJson[0] ?? "[]";
       const privateTranscriptOutputsJson =
         out.context.proofData.privateTranscriptOutputsJson.length > 0
@@ -302,7 +305,7 @@ export async function deployContractWithEngine<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[],
 >(
@@ -323,7 +326,7 @@ export async function deployContractWithEngine<
           );
         })();
 
-  const init = contract.initialState(
+  const init = await contract.initialState(
     {
       initialPrivateState: (options.privateState ?? {}) as PS,
       coinPublicKey: options.coinPublicKey,
