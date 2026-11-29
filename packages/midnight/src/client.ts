@@ -154,7 +154,7 @@ function isProverHandle(value: unknown): value is ProverHandle {
 }
 
 function defaultTtlSecs(): bigint {
-  return BigInt(Math.floor(Date.now() / 1000) + 3600);
+  return BigInt(Math.floor(Date.now() / 1000) + 1800);
 }
 
 function normalizeAddress(address: string | Uint8Array): { hex: string; bytes: Uint8Array } {
