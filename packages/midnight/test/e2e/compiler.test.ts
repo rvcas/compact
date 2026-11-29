@@ -16,12 +16,16 @@
 import { describe, expect, test } from "vite-plus/test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { createFsZkConfigProvider, createNativeProver } from "../../src/node.js";
-import { createWasmProver } from "../../src/wasm.js";
+import { createProver as createNodeUnifiedProver } from "../../src/index-node.js";
+import { createProver as createWasmUnifiedProver } from "../../src/index-wasm.js";
+import { createFsZkConfigProvider } from "../../src/node.js";
+import type { ArtifactManifest } from "../../src/providers.js";
 import { createContractSimulator as createNodeSimulator } from "../../src/testing-node.js";
 import { createContractSimulator as createWasmSimulator } from "../../src/testing-wasm.js";
 
@@ -34,14 +38,17 @@ const RUNTIME_TARGETS = [
     label: "node",
     bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-node.mjs")).href,
     createSimulator: createNodeSimulator,
-    makeProver: (outDir: string) => createNativeProver(outDir, { unsafeTestParams: true }),
+    createProver: createNodeUnifiedProver,
+    makeProver: (mod: { artifacts: ArtifactManifest }) =>
+      createNodeUnifiedProver(mod, { unsafeTestParams: true }),
   },
   {
     label: "wasm",
     bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-wasm.mjs")).href,
     createSimulator: createWasmSimulator,
-    makeProver: (outDir: string) =>
-      createWasmProver(createFsZkConfigProvider(outDir), {
+    createProver: createWasmUnifiedProver,
+    makeProver: (_mod: { artifacts: ArtifactManifest }, outDir: string) =>
+      createWasmUnifiedProver(createFsZkConfigProvider(outDir), {
         unsafeTestParams: true,
       }),
   },
@@ -98,7 +105,11 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
           Contract: new (witnesses: Record<string, never>) => any;
           ledger: (state: any) => { readonly round: bigint };
+          artifacts: ArtifactManifest;
         };
+
+        // Compiler emits `artifacts` with `new URL(..., import.meta.url)` for every proof circuit.
+        expect(mod.artifacts.increment?.ir).toBeInstanceOf(URL);
 
         // Zero `engine` setup required — conditional exports auto-bind Node/WASM.
         const sim = target.createSimulator({
@@ -117,8 +128,8 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         const step2 = sim.call("increment");
         expect(step2.ledger.round).toBe(2n);
 
-        // Single prover handles witness check, keygen, proving, and verification automatically.
-        const prover = target.makeProver(outDir);
+        // Single unified `createProver` handles witness check, keygen, proving, and verification.
+        const prover = target.makeProver(mod, outDir);
         const skips = await prover.check(step1.preimageBytes, "increment");
         expect(skips.every((s) => s === null)).toBe(true);
 
@@ -137,6 +148,57 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("unified createProver fetches bundler-hashed static asset manifests over HTTP on both Node and WASM", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "midnight-sdk-hashed-assets-"));
+    const outDir = join(tmp, "counter");
+    compileContract("examples/counter.compact", outDir, RUNTIME_TARGETS[0].bundleUrl);
+
+    const irBytes = readFileSync(join(outDir, "zkir/increment.bzkir"));
+    const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+      Contract: new (witnesses: Record<string, never>) => any;
+      ledger: (state: any) => { readonly round: bigint };
+    };
+    const sim = createNodeSimulator({
+      contract: new mod.Contract({}),
+      ledger: mod.ledger,
+      initialPrivateState: {},
+    });
+    const step1 = sim.call("increment");
+
+    // Simulate Vite/Next/Cloudflare serving content-hashed static assets over HTTP.
+    const server = createServer((req, res) => {
+      if (req.url === "/assets/increment-a1b2c3d4.bzkir") {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(irBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    try {
+      await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
+      const { port } = server.address() as AddressInfo;
+      const base = `http://127.0.0.1:${port}`;
+      const hashedManifest: ArtifactManifest = {
+        increment: {
+          ir: new URL("/assets/increment-a1b2c3d4.bzkir", base),
+          proverKey: new URL("/assets/increment-e5f60718.prover", base),
+          verifierKey: new URL("/assets/increment-90abcdef.verifier", base),
+        },
+      };
+
+      for (const createProver of [createNodeUnifiedProver, createWasmUnifiedProver]) {
+        const prover = createProver(hashedManifest, { unsafeTestParams: true });
+        const { proofBytes, publicInputs } = await prover.prove(step1.preimageBytes, "increment");
+        expect(await prover.verify(proofBytes, "increment", publicInputs)).toBe(true);
+      }
+    } finally {
+      await new Promise<void>((res) => server.close(() => res()));
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 

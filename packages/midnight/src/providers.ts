@@ -25,12 +25,53 @@ export interface ProvingKeyMaterial {
   readonly ir: Uint8Array;
 }
 
+/** Per-circuit asset URLs (e.g. bundler-hashed `new URL(..., import.meta.url)` emitted by `compact build`). */
+export interface CircuitArtifactUrls {
+  readonly ir: string | URL;
+  readonly proverKey: string | URL;
+  readonly verifierKey: string | URL;
+}
+
+/** Map of circuit name to its artifact URLs (`export const artifacts` in compiled contracts). */
+export type ArtifactManifest = Readonly<Record<string, CircuitArtifactUrls>>;
+
 /** Loads `.bzkir`, `.prover`, and `.verifier` circuit artifacts by circuit ID. */
 export interface ZKConfigProvider {
   getZkConfig(circuitId: string): Promise<ProvingKeyMaterial>;
   getProverKey(circuitId: string): Promise<Uint8Array>;
   getVerifierKey(circuitId: string): Promise<Uint8Array>;
   getIr(circuitId: string): Promise<Uint8Array>;
+}
+
+/**
+ * Any artifact source accepted by `createProver(...)`:
+ * - `string` — local build directory (Node) or HTTP/relative base URL (browser & serverless Node)
+ * - `URL` — `file://` directory (Node) or `http(s)://` base URL
+ * - `ArtifactManifest` or `{ artifacts: ArtifactManifest }` — per-circuit asset URLs (supports Vite/Next/Cloudflare hashed assets!)
+ * - `ZKConfigProvider` — custom backend (R2, S3, IndexedDB, memory)
+ */
+export type ProverSource =
+  | string
+  | URL
+  | ArtifactManifest
+  | { readonly artifacts: ArtifactManifest }
+  | ZKConfigProvider;
+
+/** Fetcher for KZG SRS bytes (`bls_midnight_2p{k}`). */
+export type ParamsFetcher = (k: number) => Promise<Uint8Array>;
+
+/** KZG SRS source: base URL (`${base}/bls_midnight_2p${k}`) or custom `(k) => Promise<Uint8Array>` loader. */
+export type ParamsSource = string | URL | ParamsFetcher;
+
+/** Options for `createProver`, `createNativeProver`, and `createWasmProver`. */
+export interface ProverOptions {
+  /** KZG SRS base URL (`${base}/bls_midnight_2p${k}`) or custom `(k) => Promise<Uint8Array>` loader. */
+  readonly params?: ParamsSource;
+  /**
+   * Generate insecure offline KZG SRS + circuit keys on demand when `.prover`/`.verifier`
+   * artifacts are absent (e.g. contracts built with `--skip-zk` in offline tests). Never use in production.
+   */
+  readonly unsafeTestParams?: boolean;
 }
 
 /** Embedded or remote ZK proof provider (replaces the legacy Docker proof server). */
@@ -43,6 +84,12 @@ export interface ProofProvider {
   ): Promise<ProveResult>;
   verify(proofBytes: Uint8Array, circuitId: string, publicInputs: Uint8Array[]): Promise<boolean>;
   compileKeys?(irBytes: Uint8Array): Promise<CompiledKeys>;
+}
+
+/** Prover instance returned by `createProver`, `createNativeProver`, and `createWasmProver`. */
+export interface ProverHandle extends ProofProvider {
+  insertParams(k: number, rawBytes: Uint8Array): void;
+  registerKeys(circuitId: string, material: ProvingKeyMaterial): void;
 }
 
 /** Local storage provider for private contract state and contract signing keys. */
@@ -90,6 +137,210 @@ export interface MidnightProviders<PS = unknown> {
   readonly proofProvider: ProofProvider;
   readonly walletProvider: WalletProvider;
   readonly midnightProvider: MidnightProvider;
+}
+
+/** Fetch raw bytes from an HTTP(S) or relative URL using standard `fetch`. */
+export async function fetchBytesFromUrl(ref: string | URL): Promise<Uint8Array> {
+  const url = ref instanceof URL ? ref.href : ref;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch ZK artifact ${url}: HTTP ${res.status}`);
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+/** Runtime-agnostic `ZKConfigProvider` fetching `zkir/<circuit>.bzkir` and `keys/<circuit>.{prover,verifier}` over HTTP(S). */
+export function createFetchZkConfigProvider(baseUrl: string | URL): ZKConfigProvider {
+  const raw = baseUrl instanceof URL ? baseUrl.href : baseUrl;
+  const root = raw.endsWith("/") ? raw.slice(0, -1) : raw;
+
+  const getProverKey = (circuitId: string): Promise<Uint8Array> =>
+    fetchBytesFromUrl(`${root}/keys/${circuitId}.prover`);
+
+  const getVerifierKey = (circuitId: string): Promise<Uint8Array> =>
+    fetchBytesFromUrl(`${root}/keys/${circuitId}.verifier`);
+
+  const getIr = (circuitId: string): Promise<Uint8Array> =>
+    fetchBytesFromUrl(`${root}/zkir/${circuitId}.bzkir`);
+
+  const getZkConfig = async (circuitId: string): Promise<ProvingKeyMaterial> => {
+    const [proverKey, verifierKey, ir] = await Promise.all([
+      getProverKey(circuitId),
+      getVerifierKey(circuitId),
+      getIr(circuitId),
+    ]);
+    return { proverKey, verifierKey, ir };
+  };
+
+  return { getZkConfig, getProverKey, getVerifierKey, getIr };
+}
+
+/**
+ * `ZKConfigProvider` backed by a per-circuit `ArtifactManifest` (e.g. `export const artifacts`
+ * emitted by `compact build`, including bundler-hashed Vite/Next/Cloudflare static asset URLs).
+ */
+export function createManifestZkConfigProvider(
+  manifest: ArtifactManifest,
+  loadAsset: (ref: string | URL) => Promise<Uint8Array> = fetchBytesFromUrl,
+): ZKConfigProvider {
+  function requireCircuit(circuitId: string): CircuitArtifactUrls {
+    const entry = manifest[circuitId];
+    if (!entry) {
+      throw new Error(`Circuit '${circuitId}' not found in contract artifact manifest`);
+    }
+    return entry;
+  }
+
+  const getProverKey = (circuitId: string): Promise<Uint8Array> =>
+    loadAsset(requireCircuit(circuitId).proverKey);
+
+  const getVerifierKey = (circuitId: string): Promise<Uint8Array> =>
+    loadAsset(requireCircuit(circuitId).verifierKey);
+
+  const getIr = (circuitId: string): Promise<Uint8Array> => loadAsset(requireCircuit(circuitId).ir);
+
+  const getZkConfig = async (circuitId: string): Promise<ProvingKeyMaterial> => {
+    const [proverKey, verifierKey, ir] = await Promise.all([
+      getProverKey(circuitId),
+      getVerifierKey(circuitId),
+      getIr(circuitId),
+    ]);
+    return { proverKey, verifierKey, ir };
+  };
+
+  return { getZkConfig, getProverKey, getVerifierKey, getIr };
+}
+
+/** In-memory `ZKConfigProvider` from preloaded `ProvingKeyMaterial` entries. */
+export function createMemoryZkConfigProvider(
+  entries: Readonly<Record<string, ProvingKeyMaterial>>,
+): ZKConfigProvider {
+  function requireCircuit(circuitId: string): ProvingKeyMaterial {
+    const mat = entries[circuitId];
+    if (!mat) {
+      throw new Error(`Circuit '${circuitId}' not found in memory ZKConfigProvider`);
+    }
+    return mat;
+  }
+
+  return {
+    async getZkConfig(circuitId: string): Promise<ProvingKeyMaterial> {
+      return requireCircuit(circuitId);
+    },
+    async getProverKey(circuitId: string): Promise<Uint8Array> {
+      return requireCircuit(circuitId).proverKey;
+    },
+    async getVerifierKey(circuitId: string): Promise<Uint8Array> {
+      return requireCircuit(circuitId).verifierKey;
+    },
+    async getIr(circuitId: string): Promise<Uint8Array> {
+      return requireCircuit(circuitId).ir;
+    },
+  };
+}
+
+/** Type guard for `ZKConfigProvider`. */
+export function isZkConfigProvider(source: unknown): source is ZKConfigProvider {
+  return (
+    typeof source === "object" &&
+    source !== null &&
+    typeof (source as ZKConfigProvider).getIr === "function" &&
+    typeof (source as ZKConfigProvider).getZkConfig === "function"
+  );
+}
+
+/** Extract an `ArtifactManifest` from either a raw manifest or a compiled contract module `{ artifacts }`. */
+export function extractArtifactManifest(source: unknown): ArtifactManifest | null {
+  if (typeof source !== "object" || source === null || source instanceof URL) return null;
+  if (isZkConfigProvider(source)) return null;
+  const candidate =
+    "artifacts" in source &&
+    typeof (source as { artifacts: unknown }).artifacts === "object" &&
+    (source as { artifacts: unknown }).artifacts !== null
+      ? (source as { artifacts: ArtifactManifest }).artifacts
+      : (source as ArtifactManifest);
+  return candidate;
+}
+
+/** Normalize a `ParamsSource` (base URL or custom callback) into a `ParamsFetcher`. */
+export function resolveParamsFetcher(
+  params?: ParamsSource,
+  loadAsset: (ref: string | URL) => Promise<Uint8Array> = fetchBytesFromUrl,
+): ParamsFetcher | undefined {
+  if (!params) return undefined;
+  if (typeof params === "function") return params;
+  const raw = params instanceof URL ? params.href : params;
+  const root = raw.endsWith("/") ? raw.slice(0, -1) : raw;
+  return (k: number): Promise<Uint8Array> => loadAsset(`${root}/bls_midnight_2p${k}`);
+}
+
+/**
+ * Wrap a lazily-loaded `ProverHandle` factory so importing `@rvcas/midnight` stays lightweight
+ * and only loads the native addon or `.wasm` binary when proving/checking/verifying is called.
+ */
+export function createLazyProver(load: () => Promise<ProverHandle>): ProverHandle {
+  let pending: Promise<ProverHandle> | undefined;
+  const queuedParams: Array<[number, Uint8Array]> = [];
+  const queuedKeys: Array<[string, ProvingKeyMaterial]> = [];
+
+  function getProver(): Promise<ProverHandle> {
+    if (!pending) {
+      pending = load().then((prover) => {
+        for (const [k, bytes] of queuedParams) prover.insertParams(k, bytes);
+        for (const [id, mat] of queuedKeys) prover.registerKeys(id, mat);
+        queuedParams.length = 0;
+        queuedKeys.length = 0;
+        return prover;
+      });
+    }
+    return pending;
+  }
+
+  return {
+    insertParams(k: number, rawBytes: Uint8Array): void {
+      if (pending) {
+        void pending.then((p) => p.insertParams(k, rawBytes));
+      } else {
+        queuedParams.push([k, rawBytes]);
+      }
+    },
+
+    registerKeys(circuitId: string, material: ProvingKeyMaterial): void {
+      if (pending) {
+        void pending.then((p) => p.registerKeys(circuitId, material));
+      } else {
+        queuedKeys.push([circuitId, material]);
+      }
+    },
+
+    async check(preimageBytes: Uint8Array, circuitId: string): Promise<Array<number | null>> {
+      return (await getProver()).check(preimageBytes, circuitId);
+    },
+
+    async prove(
+      preimageBytes: Uint8Array,
+      circuitId: string,
+      overwriteBindingInput?: Uint8Array,
+    ): Promise<ProveResult> {
+      return (await getProver()).prove(preimageBytes, circuitId, overwriteBindingInput);
+    },
+
+    async verify(
+      proofBytes: Uint8Array,
+      circuitId: string,
+      publicInputs: Uint8Array[],
+    ): Promise<boolean> {
+      return (await getProver()).verify(proofBytes, circuitId, publicInputs);
+    },
+
+    async compileKeys(irBytes: Uint8Array): Promise<CompiledKeys> {
+      const prover = await getProver();
+      if (!prover.compileKeys) {
+        throw new Error("Prover does not support compileKeys");
+      }
+      return prover.compileKeys(irBytes);
+    },
+  };
 }
 
 /** Zero-dependency in-memory private state provider (ideal for tests and ephemeral scripts). */

@@ -28,7 +28,22 @@ import type {
   ProveResult,
   VmQueryResult,
 } from "./engine.js";
-import type { ProofProvider, ProvingKeyMaterial, ZKConfigProvider } from "./providers.js";
+import {
+  createFetchZkConfigProvider,
+  createManifestZkConfigProvider,
+  extractArtifactManifest,
+  fetchBytesFromUrl,
+  isZkConfigProvider,
+  resolveParamsFetcher,
+  type ParamsFetcher,
+  type ProverHandle,
+  type ProverOptions,
+  type ProverSource,
+  type ProvingKeyMaterial,
+  type ZKConfigProvider,
+} from "./providers.js";
+
+export { createFetchZkConfigProvider, type ParamsFetcher };
 
 async function loadWasmOnce(): Promise<void> {
   // In Node.js (e.g. Vitest or SSR tests importing `@rvcas/midnight/wasm` explicitly),
@@ -162,73 +177,36 @@ export const wasmEngine: MidnightEngine = {
   },
 };
 
-/**
- * Browser-safe `ZKConfigProvider` fetching `zkir/<circuit>.bzkir` and
- * `keys/<circuit>.{prover,verifier}` over HTTP(S).
- */
-export function createFetchZkConfigProvider(baseUrl: string): ZKConfigProvider {
-  const root = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
-
-  async function fetchBytes(relPath: string): Promise<Uint8Array> {
-    const res = await fetch(`${root}/${relPath}`);
-    if (!res.ok) {
-      throw new Error(`Failed to fetch ZK artifact ${relPath}: HTTP ${res.status}`);
-    }
-    return new Uint8Array(await res.arrayBuffer());
-  }
-
-  const getProverKey = (circuitId: string): Promise<Uint8Array> =>
-    fetchBytes(`keys/${circuitId}.prover`);
-
-  const getVerifierKey = (circuitId: string): Promise<Uint8Array> =>
-    fetchBytes(`keys/${circuitId}.verifier`);
-
-  const getIr = (circuitId: string): Promise<Uint8Array> => fetchBytes(`zkir/${circuitId}.bzkir`);
-
-  const getZkConfig = async (circuitId: string): Promise<ProvingKeyMaterial> => {
-    const [proverKey, verifierKey, ir] = await Promise.all([
-      getProverKey(circuitId),
-      getVerifierKey(circuitId),
-      getIr(circuitId),
-    ]);
-    return { proverKey, verifierKey, ir };
-  };
-
-  return { getZkConfig, getProverKey, getVerifierKey, getIr };
+/** Options for `createWasmProver`. */
+export interface WasmProverOptions extends ProverOptions {
+  /** @deprecated Prefer `params` (accepts base URL or `(k) => Promise<Uint8Array>`). */
+  readonly paramsFetcher?: ParamsFetcher;
 }
 
-/** Optional fetcher for KZG SRS bytes (`bls_midnight_2p{k}`) used by the WASM prover. */
-export type ParamsFetcher = (k: number) => Promise<Uint8Array>;
-
-/** Options for `createWasmProver`. */
-export interface WasmProverOptions {
-  readonly paramsFetcher?: ParamsFetcher;
-  /**
-   * Generate insecure offline KZG SRS + circuit keys on demand when `.prover`/`.verifier`
-   * artifacts are absent (e.g. contracts built with `--skip-zk` in offline tests). Never use in production.
-   */
-  readonly unsafeTestParams?: boolean;
+/** Resolve any `ProverSource` into a browser/edge `ZKConfigProvider` (fetch or manifest). */
+export function resolveBrowserZkConfigProvider(source: ProverSource): ZKConfigProvider {
+  if (isZkConfigProvider(source)) return source;
+  const manifest = extractArtifactManifest(source);
+  if (manifest) return createManifestZkConfigProvider(manifest, fetchBytesFromUrl);
+  return createFetchZkConfigProvider(source);
 }
 
 /**
  * Embedded WASM Halo2 `ProofProvider` backed by `midnight-wasm`.
  *
- * Accepts either a base URL string or a `ZKConfigProvider`. Preloads KZG SRS params on demand
- * via `paramsFetcher` (or explicit `insertParams(k, bytes)`).
+ * Accepts a base URL string/URL, a compiled contract's `artifacts` manifest (supports
+ * Vite/Next/Cloudflare hashed static assets), or a custom `ZKConfigProvider`.
  */
 export function createWasmProver(
-  zkConfigOrUrl: string | ZKConfigProvider,
+  source: ProverSource,
   optionsOrFetcher?: ParamsFetcher | WasmProverOptions,
-): ProofProvider & {
-  insertParams(k: number, rawBytes: Uint8Array): void;
-  registerKeys(circuitId: string, material: ProvingKeyMaterial): void;
-} {
-  const zkConfigProvider =
-    typeof zkConfigOrUrl === "string" ? createFetchZkConfigProvider(zkConfigOrUrl) : zkConfigOrUrl;
+): ProverHandle {
+  const zkConfigProvider = resolveBrowserZkConfigProvider(source);
   const opts: WasmProverOptions =
     typeof optionsOrFetcher === "function"
-      ? { paramsFetcher: optionsOrFetcher }
+      ? { params: optionsOrFetcher }
       : (optionsOrFetcher ?? {});
+  const paramsFetcher = resolveParamsFetcher(opts.params ?? opts.paramsFetcher, fetchBytesFromUrl);
 
   const handle = new wasm.WasmProverHandle();
   const loadedParams = new Map<number, Uint8Array>();
@@ -238,8 +216,8 @@ export function createWasmProver(
     const k = wasm.irK(irBytes);
     const cached = loadedParams.get(k);
     if (cached) return cached;
-    if (opts.paramsFetcher) {
-      const raw = await opts.paramsFetcher(k);
+    if (paramsFetcher) {
+      const raw = await paramsFetcher(k);
       handle.insertParams(k, raw);
       loadedParams.set(k, raw);
       return raw;

@@ -298,6 +298,29 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly spend: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly zerocash_mint: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = {
+	spend: {
+		ir: new URL("../zkir/spend.bzkir", import.meta.url),
+		proverKey: new URL("../keys/spend.prover", import.meta.url),
+		verifierKey: new URL("../keys/spend.verifier", import.meta.url)
+	},
+	zerocash_mint: {
+		ir: new URL("../zkir/zerocash_mint.bzkir", import.meta.url),
+		proverKey: new URL("../keys/zerocash_mint.prover", import.meta.url),
+		verifierKey: new URL("../keys/zerocash_mint.verifier", import.meta.url)
+	}
+};
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -467,6 +490,18 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = {
+	spend: {
+		ir: new URL("../zkir/spend.bzkir", import.meta.url),
+		proverKey: new URL("../keys/spend.prover", import.meta.url),
+		verifierKey: new URL("../keys/spend.verifier", import.meta.url)
+	},
+	zerocash_mint: {
+		ir: new URL("../zkir/zerocash_mint.bzkir", import.meta.url),
+		proverKey: new URL("../keys/zerocash_mint.prover", import.meta.url),
+		verifierKey: new URL("../keys/zerocash_mint.verifier", import.meta.url)
+	}
+};
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -524,4 +559,16 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly spend: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly zerocash_mint: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};
 export {};

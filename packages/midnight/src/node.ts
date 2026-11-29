@@ -20,6 +20,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import * as native from "@rvcas/midnight-native";
 
 import type {
@@ -30,7 +31,19 @@ import type {
   ProveResult,
   VmQueryResult,
 } from "./engine.js";
-import type { ProofProvider, ProvingKeyMaterial, ZKConfigProvider } from "./providers.js";
+import {
+  createFetchZkConfigProvider,
+  createManifestZkConfigProvider,
+  extractArtifactManifest,
+  fetchBytesFromUrl,
+  isZkConfigProvider,
+  resolveParamsFetcher,
+  type ProverHandle,
+  type ProverOptions,
+  type ProverSource,
+  type ProvingKeyMaterial,
+  type ZKConfigProvider,
+} from "./providers.js";
 
 /** Native Rust (`napi-rs`) implementation of `MidnightEngine` for Node.js. */
 export const nativeEngine: MidnightEngine = {
@@ -151,55 +164,93 @@ export function createFsZkConfigProvider(buildDir: string): ZKConfigProvider {
   return { getZkConfig, getProverKey, getVerifierKey, getIr };
 }
 
-/** Options for `createNativeProver`. */
-export interface NativeProverOptions {
-  /**
-   * Generate insecure offline KZG SRS + circuit keys on demand when `.prover`/`.verifier`
-   * artifacts are absent (e.g. contracts built with `--skip-zk` in offline tests). Never use in production.
-   */
-  readonly unsafeTestParams?: boolean;
+/** Load a single artifact asset in Node.js (supports `file://`, local paths, and `http(s)://`). */
+async function loadNodeAsset(ref: string | URL): Promise<Uint8Array> {
+  if (ref instanceof URL) {
+    if (ref.protocol === "file:") {
+      return new Uint8Array(await readFile(fileURLToPath(ref)));
+    }
+    return fetchBytesFromUrl(ref);
+  }
+  if (ref.startsWith("http://") || ref.startsWith("https://")) {
+    return fetchBytesFromUrl(ref);
+  }
+  if (ref.startsWith("file://")) {
+    return new Uint8Array(await readFile(fileURLToPath(ref)));
+  }
+  return new Uint8Array(await readFile(ref));
 }
+
+/** Resolve any `ProverSource` into a `ZKConfigProvider` suitable for Node.js (disk, `file://`, HTTP, or manifest). */
+export function resolveNodeZkConfigProvider(source: ProverSource): ZKConfigProvider {
+  if (isZkConfigProvider(source)) return source;
+  const manifest = extractArtifactManifest(source);
+  if (manifest) return createManifestZkConfigProvider(manifest, loadNodeAsset);
+  if (source instanceof URL) {
+    return source.protocol === "file:"
+      ? createFsZkConfigProvider(fileURLToPath(source))
+      : createFetchZkConfigProvider(source);
+  }
+  if (source.startsWith("http://") || source.startsWith("https://")) {
+    return createFetchZkConfigProvider(source);
+  }
+  if (source.startsWith("file://")) {
+    return createFsZkConfigProvider(fileURLToPath(source));
+  }
+  return createFsZkConfigProvider(source);
+}
+
+/** Alias for `ProverOptions`. */
+export type NativeProverOptions = ProverOptions;
 
 /**
  * Embedded native multi-core Halo2 `ProofProvider` backed by `midnight-napi`.
  *
- * Accepts either a `compact build` output directory path or a `ZKConfigProvider`.
+ * Accepts a local build directory, an `http(s)://` or `file://` URL, a compiled contract's
+ * `artifacts` manifest (or contract module), or a custom `ZKConfigProvider`.
  * Runs Halo2 proving off the JS event loop via libuv worker threads with zero-copy SRS caching —
  * zero Docker proof server required.
  */
 export function createNativeProver(
-  zkConfigOrDir: string | ZKConfigProvider,
-  options: NativeProverOptions = {},
-): ProofProvider & {
-  insertParams(k: number, rawBytes: Uint8Array): void;
-  registerKeys(circuitId: string, material: ProvingKeyMaterial): void;
-} {
-  const zkConfigProvider =
-    typeof zkConfigOrDir === "string" ? createFsZkConfigProvider(zkConfigOrDir) : zkConfigOrDir;
+  source: ProverSource,
+  options: ProverOptions = {},
+): ProverHandle {
+  const zkConfigProvider = resolveNodeZkConfigProvider(source);
+  const paramsFetcher = resolveParamsFetcher(options.params, loadNodeAsset);
   const handle = new native.NativeProverHandle();
   const customParams = new Map<number, Uint8Array>();
   const registeredKeys = new Map<string, ProvingKeyMaterial>();
 
-  function ensureTestParams(k: number): Uint8Array {
-    let raw = customParams.get(k);
-    if (!raw) {
-      raw = native.generateUnsafeTestParams(k);
+  async function ensureParams(k: number): Promise<void> {
+    if (customParams.has(k)) return;
+    if (paramsFetcher) {
+      const raw = await paramsFetcher(k);
+      handle.insertParams(k, raw);
+      customParams.set(k, raw);
+      return;
+    }
+    if (options.unsafeTestParams) {
+      const raw = native.generateUnsafeTestParams(k);
       handle.insertParams(k, raw);
       customParams.set(k, raw);
     }
-    return raw;
   }
 
   async function resolveMaterial(circuitId: string): Promise<ProvingKeyMaterial> {
     const cached = registeredKeys.get(circuitId);
-    if (cached) return cached;
+    if (cached) {
+      await ensureParams(native.irK(cached.ir));
+      return cached;
+    }
 
     if (!options.unsafeTestParams) {
-      return zkConfigProvider.getZkConfig(circuitId);
+      const mat = await zkConfigProvider.getZkConfig(circuitId);
+      await ensureParams(native.irK(mat.ir));
+      return mat;
     }
 
     const ir = await zkConfigProvider.getIr(circuitId);
-    ensureTestParams(native.irK(ir));
+    await ensureParams(native.irK(ir));
     const compiled = await handle.compileKeys(ir);
     const material: ProvingKeyMaterial = {
       proverKey: compiled.proverKey,
@@ -262,9 +313,7 @@ export function createNativeProver(
     },
 
     async compileKeys(irBytes: Uint8Array): Promise<CompiledKeys> {
-      if (options.unsafeTestParams) {
-        ensureTestParams(native.irK(irBytes));
-      }
+      await ensureParams(native.irK(irBytes));
       return handle.compileKeys(irBytes);
     },
   };

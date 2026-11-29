@@ -574,6 +574,59 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly vote$commit: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly vote$reveal: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly advance: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly set_topic: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly add_voter: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = {
+	vote$commit: {
+		ir: new URL("../zkir/vote$commit.bzkir", import.meta.url),
+		proverKey: new URL("../keys/vote$commit.prover", import.meta.url),
+		verifierKey: new URL("../keys/vote$commit.verifier", import.meta.url)
+	},
+	vote$reveal: {
+		ir: new URL("../zkir/vote$reveal.bzkir", import.meta.url),
+		proverKey: new URL("../keys/vote$reveal.prover", import.meta.url),
+		verifierKey: new URL("../keys/vote$reveal.verifier", import.meta.url)
+	},
+	advance: {
+		ir: new URL("../zkir/advance.bzkir", import.meta.url),
+		proverKey: new URL("../keys/advance.prover", import.meta.url),
+		verifierKey: new URL("../keys/advance.verifier", import.meta.url)
+	},
+	set_topic: {
+		ir: new URL("../zkir/set_topic.bzkir", import.meta.url),
+		proverKey: new URL("../keys/set_topic.prover", import.meta.url),
+		verifierKey: new URL("../keys/set_topic.verifier", import.meta.url)
+	},
+	add_voter: {
+		ir: new URL("../zkir/add_voter.bzkir", import.meta.url),
+		proverKey: new URL("../keys/add_voter.prover", import.meta.url),
+		verifierKey: new URL("../keys/add_voter.verifier", import.meta.url)
+	}
+};
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -1001,6 +1054,33 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = {
+	vote$commit: {
+		ir: new URL("../zkir/vote$commit.bzkir", import.meta.url),
+		proverKey: new URL("../keys/vote$commit.prover", import.meta.url),
+		verifierKey: new URL("../keys/vote$commit.verifier", import.meta.url)
+	},
+	vote$reveal: {
+		ir: new URL("../zkir/vote$reveal.bzkir", import.meta.url),
+		proverKey: new URL("../keys/vote$reveal.prover", import.meta.url),
+		verifierKey: new URL("../keys/vote$reveal.verifier", import.meta.url)
+	},
+	advance: {
+		ir: new URL("../zkir/advance.bzkir", import.meta.url),
+		proverKey: new URL("../keys/advance.prover", import.meta.url),
+		verifierKey: new URL("../keys/advance.verifier", import.meta.url)
+	},
+	set_topic: {
+		ir: new URL("../zkir/set_topic.bzkir", import.meta.url),
+		proverKey: new URL("../keys/set_topic.prover", import.meta.url),
+		verifierKey: new URL("../keys/set_topic.verifier", import.meta.url)
+	},
+	add_voter: {
+		ir: new URL("../zkir/add_voter.bzkir", import.meta.url),
+		proverKey: new URL("../keys/add_voter.prover", import.meta.url),
+		verifierKey: new URL("../keys/add_voter.verifier", import.meta.url)
+	}
+};
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -1054,4 +1134,31 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly vote$commit: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly vote$reveal: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly advance: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly set_topic: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly add_voter: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};
 export {};

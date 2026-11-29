@@ -19,6 +19,8 @@ export default defineConfig({
   pack: {
     entry: [
       "src/index.ts",
+      "src/index-node.ts",
+      "src/index-wasm.ts",
       "src/compact.ts",
       "src/compact-node.ts",
       "src/compact-wasm.ts",

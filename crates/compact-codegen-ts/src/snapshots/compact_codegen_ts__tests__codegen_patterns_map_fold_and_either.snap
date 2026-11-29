@@ -356,6 +356,17 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly transform_and_commit: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = { transform_and_commit: {
+	ir: new URL("../zkir/transform_and_commit.bzkir", import.meta.url),
+	proverKey: new URL("../keys/transform_and_commit.prover", import.meta.url),
+	verifierKey: new URL("../keys/transform_and_commit.verifier", import.meta.url)
+} };
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -609,6 +620,11 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = { transform_and_commit: {
+	ir: new URL("../zkir/transform_and_commit.bzkir", import.meta.url),
+	proverKey: new URL("../keys/transform_and_commit.prover", import.meta.url),
+	verifierKey: new URL("../keys/transform_and_commit.verifier", import.meta.url)
+} };
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -653,4 +669,11 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly transform_and_commit: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};
 export {};

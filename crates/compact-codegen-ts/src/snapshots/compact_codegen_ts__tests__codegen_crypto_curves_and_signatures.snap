@@ -523,6 +523,59 @@ export class Contract<
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts: {
+	readonly verify_jubjub_schnorr: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly verify_secp256k1_and_eth: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly verify_secp256r1: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly verify_ed25519: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly foreign_field_and_hashes: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+} = {
+	verify_jubjub_schnorr: {
+		ir: new URL("../zkir/verify_jubjub_schnorr.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_jubjub_schnorr.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_jubjub_schnorr.verifier", import.meta.url)
+	},
+	verify_secp256k1_and_eth: {
+		ir: new URL("../zkir/verify_secp256k1_and_eth.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_secp256k1_and_eth.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_secp256k1_and_eth.verifier", import.meta.url)
+	},
+	verify_secp256r1: {
+		ir: new URL("../zkir/verify_secp256r1.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_secp256r1.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_secp256r1.verifier", import.meta.url)
+	},
+	verify_ed25519: {
+		ir: new URL("../zkir/verify_ed25519.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_ed25519.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_ed25519.verifier", import.meta.url)
+	},
+	foreign_field_and_hashes: {
+		ir: new URL("../zkir/foreign_field_and_hashes.bzkir", import.meta.url),
+		proverKey: new URL("../keys/foreign_field_and_hashes.prover", import.meta.url),
+		verifierKey: new URL("../keys/foreign_field_and_hashes.verifier", import.meta.url)
+	}
+};
 
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -916,6 +969,33 @@ export class Contract {
 		return __compactRuntime.emptyContractState(context);
 	}
 }
+export const artifacts = {
+	verify_jubjub_schnorr: {
+		ir: new URL("../zkir/verify_jubjub_schnorr.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_jubjub_schnorr.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_jubjub_schnorr.verifier", import.meta.url)
+	},
+	verify_secp256k1_and_eth: {
+		ir: new URL("../zkir/verify_secp256k1_and_eth.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_secp256k1_and_eth.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_secp256k1_and_eth.verifier", import.meta.url)
+	},
+	verify_secp256r1: {
+		ir: new URL("../zkir/verify_secp256r1.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_secp256r1.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_secp256r1.verifier", import.meta.url)
+	},
+	verify_ed25519: {
+		ir: new URL("../zkir/verify_ed25519.bzkir", import.meta.url),
+		proverKey: new URL("../keys/verify_ed25519.prover", import.meta.url),
+		verifierKey: new URL("../keys/verify_ed25519.verifier", import.meta.url)
+	},
+	foreign_field_and_hashes: {
+		ir: new URL("../zkir/foreign_field_and_hashes.bzkir", import.meta.url),
+		proverKey: new URL("../keys/foreign_field_and_hashes.prover", import.meta.url),
+		verifierKey: new URL("../keys/foreign_field_and_hashes.verifier", import.meta.url)
+	}
+};
 
 === index.d.ts ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
@@ -976,4 +1056,31 @@ export declare class Contract<
 	constructor(witnesses: W);
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
 }
+export declare const artifacts: {
+	readonly verify_jubjub_schnorr: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly verify_secp256k1_and_eth: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly verify_secp256r1: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly verify_ed25519: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+	readonly foreign_field_and_hashes: {
+		readonly ir: URL;
+		readonly proverKey: URL;
+		readonly verifierKey: URL;
+	};
+};
 export {};
