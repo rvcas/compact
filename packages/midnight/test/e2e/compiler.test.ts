@@ -32,7 +32,15 @@ import {
   createProver as createWasmUnifiedProver,
   deployContract as deployWasmContract,
 } from "../../src/index-wasm.js";
-import { ecAdd, ecMulGenerator, type JubjubPoint } from "../../src/compact-node.js";
+import {
+  CompactTypeCurve25519Scalar,
+  CompactTypeSecp256k1Base,
+  ecAdd,
+  ecMulGenerator,
+  type JubjubPoint,
+  type Secp256k1Point,
+  type Secp256r1Point,
+} from "../../src/compact-node.js";
 import { createFsZkConfigProvider } from "../../src/node.js";
 import type { ArtifactManifest, ProverHandle } from "../../src/providers.js";
 import { bytesToHex } from "../../src/providers.js";
@@ -103,6 +111,20 @@ type ProofIoWitnesses = {
 const proofIoWitnesses: ProofIoWitnesses = {
   secret_point: ({ privateState }) => [privateState, ecMulGenerator(7n)],
   secret_scalar: ({ privateState }) => [privateState, 10n],
+};
+
+const SECP256K1_G: Secp256k1Point = {
+  x: 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
+  y: 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n,
+  identity: false,
+};
+
+const SECP_IDENTITY: Secp256k1Point = { x: 0n, y: 0n, identity: true };
+
+const P256_G: Secp256r1Point = {
+  x: 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n,
+  y: 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n,
+  identity: false,
 };
 
 /** Witness-check, prove, and verify one simulated call's proof preimage. */
@@ -487,7 +509,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
     }
   }, 300_000);
 
-  test("proves curve-point, opaque, and byte arguments/results plus curve-point witnesses (examples/proof_io.compact) on both Node and WASM", async () => {
+  test("proves curve-point, foreign-field, opaque, and byte arguments/results plus curve-point witnesses (examples/proof_io.compact) on both Node and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-proof-io-"));
     try {
       const p = ecMulGenerator(5n);
@@ -496,7 +518,11 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         compileContract("examples/proof_io.compact", outDir, target.bundleUrl);
         const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
           Contract: new (witnesses: ProofIoWitnesses) => any;
-          ledger: (state: any) => { readonly total: bigint };
+          ledger: (state: any) => {
+            readonly total: bigint;
+            readonly last_secp: Secp256k1Point;
+            readonly last_ed_scalar: bigint;
+          };
           artifacts: ArtifactManifest;
         };
         const sim = await target.createSimulator({
@@ -525,11 +551,49 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         );
         expect(hashed.result).toHaveLength(32);
         await expectProves(prover, hashed.preimageBytes, "hash_bytes");
+
+        // Foreign-field arithmetic wraps modulo the emulated modulus.
+        const secpP = CompactTypeSecp256k1Base.modulus;
+        const product = await sim.call("mul_base", secpP - 1n, 3n);
+        expect(product.result).toBe(secpP - 3n);
+        await expectProves(prover, product.preimageBytes, "mul_base");
+
+        for (const point of [SECP256K1_G, SECP_IDENTITY]) {
+          const echoed = await sim.call("echo_secp", point);
+          expect(echoed.result).toEqual(point);
+          await expectProves(prover, echoed.preimageBytes, "echo_secp");
+        }
+
+        const p256 = await sim.call("echo_p256", P256_G);
+        expect(p256.result).toEqual(P256_G);
+        await expectProves(prover, p256.preimageBytes, "echo_p256");
+
+        const edL = CompactTypeCurve25519Scalar.modulus;
+        const edSum = await sim.call("add_ed_scalar", edL - 1n, 5n);
+        expect(edSum.result).toBe(4n);
+        await expectProves(prover, edSum.preimageBytes, "add_ed_scalar");
+
+        // Default ledger cells hold the identity point and 0.
+        expect(sim.getLedger().last_secp).toEqual(SECP_IDENTITY);
+        expect(sim.getLedger().last_ed_scalar).toBe(0n);
+        const defaults = await sim.call("read_foreign");
+        expect(defaults.result).toEqual([SECP_IDENTITY, 0n]);
+        await expectProves(prover, defaults.preimageBytes, "read_foreign");
+
+        const stored = await sim.call("store_foreign", SECP256K1_G, edL - 1n);
+        expect(stored.result).toEqual(SECP256K1_G);
+        expect(stored.ledger.last_secp).toEqual(SECP256K1_G);
+        expect(stored.ledger.last_ed_scalar).toBe(edL - 1n);
+        await expectProves(prover, stored.preimageBytes, "store_foreign");
+
+        const reread = await sim.call("read_foreign");
+        expect(reread.result).toEqual([SECP256K1_G, edL - 1n]);
+        await expectProves(prover, reread.preimageBytes, "read_foreign");
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
-  }, 300_000);
+  }, 600_000);
 
   test("calls circuits with arguments and witnesses on a real Midnight v9 LocalNetwork (examples/proof_io.compact) on both Node and WASM", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-proof-io-ledger-"));

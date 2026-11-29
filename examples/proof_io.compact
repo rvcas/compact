@@ -36,3 +36,41 @@ export circuit hash_bytes(x: Bytes<32>, y: Bytes<20>): Bytes<32> {
   calls.increment(1);
   return disclose(persistentHash<[Bytes<32>, Bytes<20>]>([x, y]));
 }
+
+// Foreign-field and foreign-curve values: emulated-field arithmetic, points with an identity
+// flag, and ledger cells written and read back in the same circuit.
+
+export ledger last_secp: Secp256k1Point;
+export ledger last_ed_scalar: Curve25519Scalar;
+
+export circuit mul_base(a: Secp256k1Base, b: Secp256k1Base): Secp256k1Base {
+  calls.increment(1);
+  return disclose(a * b);
+}
+
+export circuit echo_secp(p: Secp256k1Point): Secp256k1Point {
+  calls.increment(1);
+  return disclose(p);
+}
+
+export circuit echo_p256(p: Secp256r1Point): Secp256r1Point {
+  calls.increment(1);
+  return disclose(p);
+}
+
+export circuit add_ed_scalar(a: Curve25519Scalar, b: Curve25519Scalar): Curve25519Scalar {
+  calls.increment(1);
+  return disclose(a + b);
+}
+
+export circuit read_foreign(): [Secp256k1Point, Curve25519Scalar] {
+  calls.increment(1);
+  return [last_secp, last_ed_scalar];
+}
+
+export circuit store_foreign(p: Secp256k1Point, s: Curve25519Scalar): Secp256k1Point {
+  last_secp = disclose(p);
+  last_ed_scalar = disclose(s);
+  calls.increment(1);
+  return last_secp;
+}

@@ -1346,18 +1346,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             Type::Field | Type::CurveField(CurveFieldKind::JubjubScalar) => {
                 rt_prop("CompactTypeField")
             }
-            Type::CurveField(CurveFieldKind::Curve25519Scalar) => {
-                let mut args = ArenaVec::with_capacity_in(2, self);
-                args.push(Argument::from(self.expr_num(SPAN, 26.0)));
-                args.push(Argument::from(self.expr_num(SPAN, 7.0)));
-                new_rt("CompactTypeSplitField", args)
-            }
-            Type::CurveField(_) => {
-                let mut args = ArenaVec::with_capacity_in(2, self);
-                args.push(Argument::from(self.expr_num(SPAN, 24.0)));
-                args.push(Argument::from(self.expr_num(SPAN, 8.0)));
-                new_rt("CompactTypeSplitField", args)
-            }
+            Type::CurveField(field) => rt_prop(&format!("CompactType{}", field.type_name())),
             Type::Boolean => rt_prop("CompactTypeBoolean"),
             Type::Enum(_) => rt_prop("CompactTypeEnum"),
             Type::Uint(bits) => {
@@ -1388,34 +1377,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 new_rt("CompactTypeBytes", args)
             }
             Type::Contract(_) => rt_prop("CompactTypeContract"),
-            Type::CurvePoint(CurveKind::Jubjub) => rt_prop("CompactTypeJubjubPoint"),
-            Type::CurvePoint(curve) => {
-                let split_codec = || {
-                    let mut sa = ArenaVec::with_capacity_in(2, self);
-                    sa.push(Argument::from(self.expr_num(SPAN, 24.0)));
-                    sa.push(Argument::from(self.expr_num(SPAN, 8.0)));
-                    new_rt("CompactTypeSplitField", sa)
-                };
-                let mut fields: Vec<(&str, Expression<'a>)> =
-                    vec![("x", split_codec()), ("y", split_codec())];
-                if matches!(curve, CurveKind::Secp256k1 | CurveKind::Secp256r1) {
-                    fields.push(("identity", rt_prop("CompactTypeBoolean")));
-                }
-                let mut pairs = ArenaVec::with_capacity_in(fields.len(), self);
-                for (fname, fcodec) in fields {
-                    let mut pair = ArenaVec::with_capacity_in(2, self);
-                    pair.push(ArrayExpressionElement::from(self.expr_str(SPAN, fname)));
-                    pair.push(ArrayExpressionElement::from(fcodec));
-                    pairs.push(ArrayExpressionElement::from(
-                        Expression::new_array_expression(SPAN, pair, self),
-                    ));
-                }
-                let mut args = ArenaVec::with_capacity_in(1, self);
-                args.push(Argument::from(Expression::new_array_expression(
-                    SPAN, pairs, self,
-                )));
-                new_rt("CompactTypeStruct", args)
-            }
+            Type::CurvePoint(curve) => rt_prop(&format!("CompactType{}", curve.point_type_name())),
             Type::Opaque(ts_ty) => {
                 if ts_ty == "string" {
                     rt_prop("CompactTypeOpaqueString")

@@ -267,6 +267,86 @@ pub fn wire_count(program: &Program, ty: &Type) -> usize {
     }
 }
 
+/// `modulus - 1` as 64-bit limbs and the packed native widths (`MultiEmulationParams`).
+fn foreign_field_layout(field: CurveFieldKind) -> ([u64; 4], &'static [u32]) {
+    const MAX: u64 = u64::MAX;
+    // LOG2_BASE = 64, NB_LIMBS = 4: 3 limbs + 1 limb.
+    const B64X4: &[u32] = &[192, 64];
+    // LOG2_BASE = 51, NB_LIMBS = 5: 4 limbs + 1 limb.
+    const B51X5: &[u32] = &[204, 51];
+    match field {
+        CurveFieldKind::Secp256k1Base => ([0xFFFF_FFFE_FFFF_FC2E, MAX, MAX, MAX], B64X4),
+        CurveFieldKind::Secp256k1Scalar => (
+            [
+                0xBFD2_5E8C_D036_4140,
+                0xBAAE_DCE6_AF48_A03B,
+                0xFFFF_FFFF_FFFF_FFFE,
+                MAX,
+            ],
+            B64X4,
+        ),
+        CurveFieldKind::Secp256r1Base => (
+            [
+                0xFFFF_FFFF_FFFF_FFFE,
+                0x0000_0000_FFFF_FFFF,
+                0,
+                0xFFFF_FFFF_0000_0001,
+            ],
+            B64X4,
+        ),
+        CurveFieldKind::Secp256r1Scalar => (
+            [
+                0xF3B9_CAC2_FC63_2550,
+                0xBCE6_FAAD_A717_9E84,
+                MAX,
+                0xFFFF_FFFF_0000_0000,
+            ],
+            B64X4,
+        ),
+        CurveFieldKind::Curve25519Base => (
+            [0xFFFF_FFFF_FFFF_FFEC, MAX, MAX, 0x7FFF_FFFF_FFFF_FFFF],
+            B64X4,
+        ),
+        CurveFieldKind::Curve25519Scalar => (
+            [
+                0x5812_631A_5CF5_D3EC,
+                0x14DE_F9DE_A2F7_9CD6,
+                0,
+                0x1000_0000_0000_0000,
+            ],
+            B51X5,
+        ),
+        CurveFieldKind::JubjubScalar => unreachable!("JubjubScalar is a native-encoded field"),
+    }
+}
+
+/// Natives encoding the foreign value 0 (shifted to `modulus - 1`).
+fn foreign_field_zero_natives(field: CurveFieldKind) -> Vec<CircuitVal> {
+    let (limbs, batch_bits) = foreign_field_layout(field);
+    let bit = |i: u32| (limbs[(i / 64) as usize] >> (i % 64)) & 1 == 1;
+    let mut offset = 0;
+    batch_bits
+        .iter()
+        .map(|&width| {
+            let mut le = vec![0u8; width.div_ceil(8) as usize];
+            for i in 0..width {
+                if bit(offset + i) {
+                    le[(i / 8) as usize] |= 1 << (i % 8);
+                }
+            }
+            offset += width;
+            while le.last() == Some(&0) {
+                le.pop();
+            }
+            if le.is_empty() {
+                CircuitVal::Imm(0)
+            } else {
+                CircuitVal::ImmBytes(le)
+            }
+        })
+        .collect()
+}
+
 /// Default native-encoded Impact cell values for a Compact type.
 fn default_encoded_native_values(program: &Program, ty: &Type) -> Vec<CircuitVal> {
     match program.underlying_type(ty) {
@@ -276,23 +356,28 @@ fn default_encoded_native_values(program: &Program, ty: &Type) -> Vec<CircuitVal
         Type::Bytes(0) => Vec::new(),
         Type::Bytes(len) => vec![CircuitVal::Imm(0); (*len).div_ceil(FIELD_BYTES) as usize],
         Type::Contract(_) => vec![CircuitVal::Imm(0), CircuitVal::Imm(0)],
-        Type::CurveField(f) => {
-            vec![CircuitVal::Imm(0); WireType::from_field(*f).encoded_native_count()]
-        }
+        Type::CurveField(CurveFieldKind::JubjubScalar) => vec![CircuitVal::Imm(0)],
+        Type::CurveField(f) => foreign_field_zero_natives(*f),
         Type::CurvePoint(CurveKind::Jubjub) => vec![CircuitVal::Imm(0), CircuitVal::Imm(1)],
-        Type::CurvePoint(CurveKind::Secp256k1 | CurveKind::Secp256r1) => vec![
-            CircuitVal::Imm(0),
-            CircuitVal::Imm(0),
-            CircuitVal::Imm(0),
-            CircuitVal::Imm(0),
-            CircuitVal::Imm(1),
-        ],
-        Type::CurvePoint(CurveKind::Curve25519) => vec![
-            CircuitVal::Imm(0),
-            CircuitVal::Imm(0),
-            CircuitVal::Imm(1),
-            CircuitVal::Imm(0),
-        ],
+        // The identity: coordinates (0, 0) and identity flag 1.
+        Type::CurvePoint(curve @ (CurveKind::Secp256k1 | CurveKind::Secp256r1)) => {
+            let base = if *curve == CurveKind::Secp256k1 {
+                CurveFieldKind::Secp256k1Base
+            } else {
+                CurveFieldKind::Secp256r1Base
+            };
+            let zero = foreign_field_zero_natives(base);
+            let mut out = zero.clone();
+            out.extend(zero);
+            out.push(CircuitVal::Imm(1));
+            out
+        }
+        // The identity (0, 1); a coordinate of 1 shifts to 0, so it encodes as zeros.
+        Type::CurvePoint(CurveKind::Curve25519) => {
+            let mut out = foreign_field_zero_natives(CurveFieldKind::Curve25519Base);
+            out.extend([CircuitVal::Imm(0), CircuitVal::Imm(0)]);
+            out
+        }
         Type::Vector(len, elem) => {
             let single = default_encoded_native_values(program, elem);
             let mut out = Vec::with_capacity(single.len() * (*len as usize));
@@ -4916,5 +5001,35 @@ fn expr_has_effects(expr: &Expr, program: &Program) -> bool {
         | ExprKind::LocalRef(_)
         | ExprKind::EnumVariant { .. }
         | ExprKind::MaybeNone(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_field_zero_encodes_modulus_minus_one_in_packed_limbs() {
+        // secp256k1 base: p - 1 = 2^256 - 2^32 - 978, packed as 3 + 1 limbs of 64 bits.
+        let mut lo = vec![0x2E, 0xFC, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF];
+        lo.extend([0xFF; 16]);
+        assert_eq!(
+            foreign_field_zero_natives(CurveFieldKind::Secp256k1Base),
+            vec![
+                CircuitVal::ImmBytes(lo),
+                CircuitVal::ImmBytes(vec![0xFF; 8])
+            ],
+        );
+        // Curve25519 scalar: l - 1 = 2^252 + 0x14DEF9DEA2F79CD65812631A5CF5D3EC, packed as 4 + 1
+        // limbs of 51 bits: the low 204 bits, then 2^48.
+        let mut lo = 0x5812_631A_5CF5_D3ECu64.to_le_bytes().to_vec();
+        lo.extend(0x14DE_F9DE_A2F7_9CD6u64.to_le_bytes());
+        assert_eq!(
+            foreign_field_zero_natives(CurveFieldKind::Curve25519Scalar),
+            vec![
+                CircuitVal::ImmBytes(lo),
+                CircuitVal::ImmBytes(vec![0, 0, 0, 0, 0, 0, 1]),
+            ],
+        );
     }
 }

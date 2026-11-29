@@ -434,8 +434,14 @@ export const CompactTypeContract: CompactType<{ readonly bytes: Uint8Array }> = 
   },
 };
 
-/** Runtime codec for Compact `JubjubPoint` (`{ x: bigint, y: bigint }`). */
-export const CompactTypeJubjubPoint: CompactType<JubjubPoint> = {
+/** Codec for types ZKIR encodes into several natives (points, foreign fields). */
+export interface NativeEncodedType<A> extends CompactType<A> {
+  toNatives(value: A): bigint[];
+  fromNatives(natives: readonly bigint[]): A;
+}
+
+/** Runtime codec for Compact `JubjubPoint` (`{ x: bigint, y: bigint }`), encoded as `[x, y]`. */
+export const CompactTypeJubjubPoint: NativeEncodedType<JubjubPoint> = {
   alignment(): Alignment {
     return [
       { tag: "atom", value: { tag: "field" } },
@@ -451,42 +457,317 @@ export const CompactTypeJubjubPoint: CompactType<JubjubPoint> = {
       y: CompactTypeField.fromValue(value),
     };
   },
+  toNatives(value: JubjubPoint): bigint[] {
+    return [value.x, value.y];
+  },
+  fromNatives(natives: readonly bigint[]): JubjubPoint {
+    if (natives.length !== 2) {
+      throw new CompactError(
+        `Expected 2 native field elements for JubjubPoint, got ${natives.length}`,
+      );
+    }
+    return { x: natives[0]!, y: natives[1]! };
+  },
 };
 
-/** Runtime codec for Compact foreign curve fields encoded as `(loBytes, hiBytes)` chunks. */
-export class CompactTypeSplitField implements CompactType<bigint> {
-  readonly loBytes: number;
-  readonly hiBytes: number;
+/** Bits of a native field element that always fit below its modulus (`F::CAPACITY`). */
+const NATIVE_FIELD_CAPACITY_BITS = 254;
 
-  constructor(loBytes: number, hiBytes: number) {
-    this.loBytes = loBytes;
-    this.hiBytes = hiBytes;
+/**
+ * Foreign (emulated) field codec and arithmetic. Encoded as midnight-circuits does: `(v - 1) mod p`
+ * split into little-endian limbs, packed into native elements.
+ */
+export class CompactTypeForeignField implements NativeEncodedType<bigint> {
+  readonly name: string;
+  readonly modulus: bigint;
+  /** Bit width of each packed native field element, least significant first. */
+  readonly batchBits: readonly number[];
+
+  constructor(name: string, modulus: bigint, log2Base: number, nbLimbs: number) {
+    this.name = name;
+    this.modulus = modulus;
+    const limbsPerBatch = Math.floor(NATIVE_FIELD_CAPACITY_BITS / log2Base);
+    const batchBits: number[] = [];
+    for (let limb = 0; limb < nbLimbs; limb += limbsPerBatch) {
+      batchBits.push(Math.min(limbsPerBatch, nbLimbs - limb) * log2Base);
+    }
+    this.batchBits = batchBits;
+  }
+
+  alignment(): Alignment {
+    return this.batchBits.map((bits) => ({
+      tag: "atom",
+      value: { tag: "bytes", length: Math.ceil(bits / 8) },
+    }));
+  }
+
+  toNatives(value: bigint): bigint[] {
+    this.check(value);
+    let shifted = value === 0n ? this.modulus - 1n : value - 1n;
+    return this.batchBits.map((bits) => {
+      const batch = shifted & ((1n << BigInt(bits)) - 1n);
+      shifted >>= BigInt(bits);
+      return batch;
+    });
+  }
+
+  fromNatives(natives: readonly bigint[]): bigint {
+    if (natives.length !== this.batchBits.length) {
+      throw new CompactError(
+        `Expected ${this.batchBits.length} native field elements for ${this.name}, got ${natives.length}`,
+      );
+    }
+    let shifted = 0n;
+    let offset = 0n;
+    for (let i = 0; i < natives.length; i++) {
+      const bits = BigInt(this.batchBits[i]!);
+      const batch = natives[i]!;
+      if (batch < 0n || batch >= 1n << bits) {
+        throw new CompactError(`Non-canonical ${this.name} encoding`);
+      }
+      shifted |= batch << offset;
+      offset += bits;
+    }
+    if (shifted >= this.modulus) {
+      throw new CompactError(`Non-canonical ${this.name} encoding`);
+    }
+    return shifted === this.modulus - 1n ? 0n : shifted + 1n;
+  }
+
+  toValue(value: bigint): Value {
+    return this.toNatives(value).map((batch, i) =>
+      trimTrailingZeros(bigIntToLeBytes(batch, Math.ceil(this.batchBits[i]! / 8))),
+    );
+  }
+
+  fromValue(value: Value): bigint {
+    const natives = this.batchBits.map(() => {
+      const atom = value.shift();
+      if (!atom) throw new CompactError(`Expected ${this.name} atom`);
+      return leBytesToBigInt(atom);
+    });
+    return this.fromNatives(natives);
+  }
+
+  /** `a + b` in this field. */
+  add(a: bigint, b: bigint): bigint {
+    return (a + b) % this.modulus;
+  }
+
+  /** `a * b` in this field. */
+  mul(a: bigint, b: bigint): bigint {
+    return (a * b) % this.modulus;
+  }
+
+  /** `-a` in this field. */
+  neg(a: bigint): bigint {
+    return a === 0n ? 0n : this.modulus - a;
+  }
+
+  /** Multiplicative inverse of `a` in this field. */
+  inv(a: bigint): bigint {
+    if (a === 0n) {
+      throw new CompactError("division by zero");
+    }
+    return modPow(a, this.modulus - 2n, this.modulus);
+  }
+
+  private check(value: bigint): void {
+    if (value < 0n || value >= this.modulus) {
+      throw new CompactError(`${this.name} value out of range: ${value}`);
+    }
+  }
+}
+
+/** Compact `Secp256k1Base`: secp256k1 base field, 4 limbs of 64 bits packed as `[192, 64]` bits. */
+export const CompactTypeSecp256k1Base: CompactTypeForeignField = new CompactTypeForeignField(
+  "Secp256k1Base",
+  2n ** 256n - 2n ** 32n - 977n,
+  64,
+  4,
+);
+
+/** Compact `Secp256k1Scalar`: secp256k1 scalar field, 4 limbs of 64 bits packed as `[192, 64]` bits. */
+export const CompactTypeSecp256k1Scalar: CompactTypeForeignField = new CompactTypeForeignField(
+  "Secp256k1Scalar",
+  0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n,
+  64,
+  4,
+);
+
+/** Compact `Secp256r1Base`: P-256 base field, 4 limbs of 64 bits packed as `[192, 64]` bits. */
+export const CompactTypeSecp256r1Base: CompactTypeForeignField = new CompactTypeForeignField(
+  "Secp256r1Base",
+  2n ** 256n - 2n ** 224n + 2n ** 192n + 2n ** 96n - 1n,
+  64,
+  4,
+);
+
+/** Compact `Secp256r1Scalar`: P-256 scalar field, 4 limbs of 64 bits packed as `[192, 64]` bits. */
+export const CompactTypeSecp256r1Scalar: CompactTypeForeignField = new CompactTypeForeignField(
+  "Secp256r1Scalar",
+  0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n,
+  64,
+  4,
+);
+
+/** Compact `Curve25519Base`: Curve25519 base field, 4 limbs of 64 bits packed as `[192, 64]` bits. */
+export const CompactTypeCurve25519Base: CompactTypeForeignField = new CompactTypeForeignField(
+  "Curve25519Base",
+  2n ** 255n - 19n,
+  64,
+  4,
+);
+
+/** Compact `Curve25519Scalar`: Curve25519 scalar field, 5 limbs of 51 bits packed as `[204, 51]` bits. */
+export const CompactTypeCurve25519Scalar: CompactTypeForeignField = new CompactTypeForeignField(
+  "Curve25519Scalar",
+  2n ** 252n + 27742317777372353535851937790883648493n,
+  51,
+  5,
+);
+
+/** Short-Weierstrass point; the identity encodes as `(0, 0)` with `identity` set. */
+export interface WeierstrassPoint {
+  readonly x: bigint;
+  readonly y: bigint;
+  readonly identity: boolean;
+}
+
+/** Compact `Secp256k1Point` (`{ x, y, identity }` over `Secp256k1Base`). */
+export type Secp256k1Point = WeierstrassPoint;
+
+/** Compact `Secp256r1Point` (`{ x, y, identity }` over `Secp256r1Base`). */
+export type Secp256r1Point = WeierstrassPoint;
+
+/** Twisted-Edwards point; the identity is `(0, 1)`. */
+export interface Curve25519Point {
+  readonly x: bigint;
+  readonly y: bigint;
+}
+
+/** Codec for a Weierstrass point: `x` natives, `y` natives, then the identity flag. */
+export class CompactTypeWeierstrassPoint implements NativeEncodedType<WeierstrassPoint> {
+  readonly name: string;
+  readonly baseField: CompactTypeForeignField;
+
+  constructor(name: string, baseField: CompactTypeForeignField) {
+    this.name = name;
+    this.baseField = baseField;
   }
 
   alignment(): Alignment {
     return [
-      { tag: "atom", value: { tag: "bytes", length: this.loBytes } },
-      { tag: "atom", value: { tag: "bytes", length: this.hiBytes } },
+      ...this.baseField.alignment(),
+      ...this.baseField.alignment(),
+      ...CompactTypeField.alignment(),
     ];
   }
 
-  toValue(value: bigint): Value {
-    const loMask = (1n << BigInt(this.loBytes * 8)) - 1n;
-    const lo = value & loMask;
-    const hi = value >> BigInt(this.loBytes * 8);
+  toNatives(value: WeierstrassPoint): bigint[] {
+    const [x, y] = value.identity ? [0n, 0n] : [value.x, value.y];
     return [
-      trimTrailingZeros(bigIntToLeBytes(lo, this.loBytes)),
-      trimTrailingZeros(bigIntToLeBytes(hi, this.hiBytes)),
+      ...this.baseField.toNatives(x),
+      ...this.baseField.toNatives(y),
+      value.identity ? 1n : 0n,
     ];
   }
 
-  fromValue(value: Value): bigint {
-    const a0 = value.shift();
-    const a1 = value.shift();
-    if (!a0 || !a1) throw new CompactError("Expected split CurveField atoms");
-    return leBytesToBigInt(a0) + (leBytesToBigInt(a1) << BigInt(this.loBytes * 8));
+  fromNatives(natives: readonly bigint[]): WeierstrassPoint {
+    const n = this.baseField.batchBits.length;
+    if (natives.length !== 2 * n + 1) {
+      throw new CompactError(
+        `Expected ${2 * n + 1} native field elements for ${this.name}, got ${natives.length}`,
+      );
+    }
+    return this.point(
+      this.baseField.fromNatives(natives.slice(0, n)),
+      this.baseField.fromNatives(natives.slice(n, 2 * n)),
+      natives[2 * n]!,
+    );
+  }
+
+  toValue(value: WeierstrassPoint): Value {
+    const [x, y] = value.identity ? [0n, 0n] : [value.x, value.y];
+    return [
+      ...this.baseField.toValue(x),
+      ...this.baseField.toValue(y),
+      ...CompactTypeField.toValue(value.identity ? 1n : 0n),
+    ];
+  }
+
+  fromValue(value: Value): WeierstrassPoint {
+    const x = this.baseField.fromValue(value);
+    const y = this.baseField.fromValue(value);
+    return this.point(x, y, CompactTypeField.fromValue(value));
+  }
+
+  private point(x: bigint, y: bigint, flag: bigint): WeierstrassPoint {
+    if (flag !== 0n && flag !== 1n) {
+      throw new CompactError(`Non-canonical ${this.name} identity flag: ${flag}`);
+    }
+    if (flag === 1n && (x !== 0n || y !== 0n)) {
+      throw new CompactError(`Non-canonical ${this.name} identity coordinates`);
+    }
+    return { x, y, identity: flag === 1n };
   }
 }
+
+/** Codec for an Edwards point: `x` natives then `y` natives. */
+export class CompactTypeEdwardsPoint implements NativeEncodedType<Curve25519Point> {
+  readonly name: string;
+  readonly baseField: CompactTypeForeignField;
+
+  constructor(name: string, baseField: CompactTypeForeignField) {
+    this.name = name;
+    this.baseField = baseField;
+  }
+
+  alignment(): Alignment {
+    return [...this.baseField.alignment(), ...this.baseField.alignment()];
+  }
+
+  toNatives(value: Curve25519Point): bigint[] {
+    return [...this.baseField.toNatives(value.x), ...this.baseField.toNatives(value.y)];
+  }
+
+  fromNatives(natives: readonly bigint[]): Curve25519Point {
+    const n = this.baseField.batchBits.length;
+    if (natives.length !== 2 * n) {
+      throw new CompactError(
+        `Expected ${2 * n} native field elements for ${this.name}, got ${natives.length}`,
+      );
+    }
+    return {
+      x: this.baseField.fromNatives(natives.slice(0, n)),
+      y: this.baseField.fromNatives(natives.slice(n)),
+    };
+  }
+
+  toValue(value: Curve25519Point): Value {
+    return [...this.baseField.toValue(value.x), ...this.baseField.toValue(value.y)];
+  }
+
+  fromValue(value: Value): Curve25519Point {
+    const x = this.baseField.fromValue(value);
+    const y = this.baseField.fromValue(value);
+    return { x, y };
+  }
+}
+
+/** Runtime codec for Compact `Secp256k1Point`. */
+export const CompactTypeSecp256k1Point: CompactTypeWeierstrassPoint =
+  new CompactTypeWeierstrassPoint("Secp256k1Point", CompactTypeSecp256k1Base);
+
+/** Runtime codec for Compact `Secp256r1Point`. */
+export const CompactTypeSecp256r1Point: CompactTypeWeierstrassPoint =
+  new CompactTypeWeierstrassPoint("Secp256r1Point", CompactTypeSecp256r1Base);
+
+/** Runtime codec for Compact `Curve25519Point`. */
+export const CompactTypeCurve25519Point: CompactTypeEdwardsPoint = new CompactTypeEdwardsPoint(
+  "Curve25519Point",
+  CompactTypeCurve25519Base,
+);
 
 /** Runtime codec for fixed-arity Compact tuples. */
 export class CompactTypeTuple<T extends unknown[]> implements CompactType<T> {
