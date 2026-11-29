@@ -73,7 +73,7 @@ export circuit transform_and_commit(
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Either<
 	A,
 	B
@@ -358,7 +358,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 function _add_fields(a, b) {
 	return a + b;
 }
@@ -611,7 +611,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Either<
 	A,
 	B

@@ -29,8 +29,8 @@ export default defineConfig({
     tasks: {
       build: {
         command: [
-          `${envPrefix}cargo build -p midnight-wasm --target wasm32-unknown-unknown`,
-          "wasm-bindgen --target web --out-dir packages/wasm target/wasm32-unknown-unknown/debug/midnight_wasm.wasm",
+          `${envPrefix}cargo build -p midnight-wasm --target wasm32-unknown-unknown --profile wasm`,
+          "wasm-bindgen --target web --out-dir packages/wasm target/wasm32-unknown-unknown/wasm/midnight_wasm.wasm",
         ],
         cwd: "../..",
         cache: false,

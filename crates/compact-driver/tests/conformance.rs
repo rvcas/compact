@@ -155,6 +155,7 @@ fn conformance_positive_corpus() {
                     target: out_dir,
                     skip_zk: true,
                     jobs: None,
+                    runtime: None,
                 },
                 &SilentReporter,
             )
@@ -218,6 +219,7 @@ fn conformance_test_contracts() {
                     target: dir.path().join("out"),
                     skip_zk: true,
                     jobs: None,
+                    runtime: None,
                 },
                 &SilentReporter,
             )
@@ -242,6 +244,7 @@ fn conformance_test_contracts() {
                     target: dir.path().join("out"),
                     skip_zk: true,
                     jobs: None,
+                    runtime: None,
                 },
                 &SilentReporter,
             )

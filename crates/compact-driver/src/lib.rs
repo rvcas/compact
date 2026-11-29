@@ -24,7 +24,9 @@ use std::time::Instant;
 use compact_artifacts::{render_contract_info, render_contract_manifest};
 use compact_ast::Ast;
 use compact_circuit::lower_to_circuits;
-use compact_codegen_ts::{TsCodegenError, TsCodegenInput, generate_ts};
+use compact_codegen_ts::{
+    DEFAULT_RUNTIME_MODULE, TsCodegenError, TsCodegenInput, generate_ts_with_runtime,
+};
 use compact_codegen_zkir::{
     ZkirError, analyze_model, compile_keys_with_cached_params, default_keygen_jobs, generate_zkir,
     prefetch_params, run_bounded_parallel, schedule_lpt,
@@ -147,6 +149,8 @@ pub struct BuildOptions {
     pub skip_zk: bool,
     /// Maximum number of circuits to keygen concurrently (`None` uses [`default_keygen_jobs`]).
     pub jobs: Option<usize>,
+    /// Runtime module specifier imported by generated JS/TS (`None` defaults to `@rvcas/midnight/compact`).
+    pub runtime: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -323,15 +327,19 @@ pub fn build_with_reporter(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| source_display.clone());
 
+    let runtime_module = options.runtime.as_deref().unwrap_or(DEFAULT_RUNTIME_MODULE);
     let (contract_info_json, ts_result) = rayon::join(
         || render_contract_info(&hir),
         || {
-            generate_ts(&TsCodegenInput {
-                program: &hir,
-                source_name: &source_name,
-                source_text: file.text(),
-                verifier_key_hashes: &verifier_key_hashes,
-            })
+            generate_ts_with_runtime(
+                &TsCodegenInput {
+                    program: &hir,
+                    source_name: &source_name,
+                    source_text: file.text(),
+                    verifier_key_hashes: &verifier_key_hashes,
+                },
+                runtime_module,
+            )
         },
     );
     let ts_bundle = ts_result?;
@@ -541,6 +549,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -609,6 +618,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -663,6 +673,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -733,6 +744,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -786,6 +798,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -856,6 +869,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -909,6 +923,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -958,6 +973,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -1016,6 +1032,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )
@@ -1076,6 +1093,7 @@ mod tests {
                 target: out_dir.clone(),
                 skip_zk: true,
                 jobs: None,
+                runtime: None,
             },
             &build_reporter,
         )

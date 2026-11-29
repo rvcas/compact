@@ -53,7 +53,7 @@ circuit public_key(sk: Bytes<32>): Bytes<32> {
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Maybe<T> = {
 	is_some: boolean;
 	value: T;
@@ -297,7 +297,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 var STATE = /* @__PURE__ */ function(STATE) {
 	STATE[STATE["unset"] = 0] = "unset";
 	STATE[STATE["set"] = 1] = "set";
@@ -515,7 +515,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Maybe<T> = {
 	is_some: boolean;
 	value: T;

@@ -49,6 +49,27 @@ describe("@rvcas/midnight core", () => {
     expect(hNode).toBe(hWasm);
     expect(hNode).not.toBe(compactNode.transientHash([2n, 1n]));
 
+    const tcNode = compactNode.transientCommit([10n, 20n], 99n);
+    const tcWasm = compactWasm.transientCommit([10n, 20n], 99n);
+    expect(tcNode).toBe(tcWasm);
+
+    const phNode = compactNode.persistentHash([new Uint8Array([1, 2, 3]), 42n]);
+    const phWasm = compactWasm.persistentHash([new Uint8Array([1, 2, 3]), 42n]);
+    expect(phNode).toEqual(phWasm);
+    expect(phNode.length).toBe(32);
+
+    const opening = new Uint8Array(32).fill(7);
+    const pcNode = compactNode.persistentCommit([42n], opening);
+    const pcWasm = compactWasm.persistentCommit([42n], opening);
+    expect(pcNode).toEqual(pcWasm);
+    expect(pcNode).not.toEqual(compactNode.persistentCommit([43n], opening));
+
+    const upgradedNode = compactNode.upgradeFromTransient(12345n);
+    const upgradedWasm = compactWasm.upgradeFromTransient(12345n);
+    expect(upgradedNode).toEqual(upgradedWasm);
+    expect(compactNode.degradeToTransient(upgradedNode)).toBe(12345n);
+    expect(compactWasm.degradeToTransient(upgradedWasm)).toBe(12345n);
+
     const g1Node = compactNode.ecMulGenerator(1n);
     const g1Wasm = compactWasm.ecMulGenerator(1n);
     expect(g1Node).toEqual(g1Wasm);
@@ -56,6 +77,16 @@ describe("@rvcas/midnight core", () => {
     const g2Mul = compactWasm.ecMulGenerator(2n);
     const g2Add = compactNode.ecAdd(g1Node, g1Node);
     expect(g2Mul).toEqual(g2Add);
+
+    const negNode = compactNode.ecNeg(g1Node);
+    const negWasm = compactWasm.ecNeg(g1Wasm);
+    expect(negNode).toEqual(negWasm);
+    const identity = compactNode.ecAdd(g1Node, negNode);
+    expect(identity).toEqual({ x: 0n, y: 1n });
+
+    const htcNode = compactNode.hashToCurve([1n, 2n, 3n]);
+    const htcWasm = compactWasm.hashToCurve([1n, 2n, 3n]);
+    expect(htcNode).toEqual(htcWasm);
 
     // Cross-verify Schnorr signature signed in native and verified in WASM (and vice versa).
     const sk = nativeEngine.sampleSigningKey();
@@ -144,6 +175,49 @@ describe("@rvcas/midnight/compact", () => {
 
       const s2 = sim.call("increment");
       expect(s2.ledger.round).toBe(2n);
+    }
+  });
+
+  test("supports MerkleTree, HistoricMerkleTree, merkleTreePathRoot, and callWitness identically on Node and WASM", () => {
+    for (const runtime of [compactNode, compactWasm]) {
+      const ctx = runtime.createCircuitContext({
+        privateState: { calls: 0 },
+        state: runtime.StateValue.empty(),
+      });
+
+      const witnessResult = runtime.callWitness(
+        ({ privateState }, delta: bigint) => [{ calls: privateState.calls + 1 }, delta * 2n],
+        ctx,
+        21n,
+      );
+      expect(witnessResult).toBe(42n);
+      expect(ctx.currentPrivateState.calls).toBe(1);
+
+      runtime.historicMerkleTreeInsert(ctx, 0, 100n);
+      const root1 = runtime.decodeMerkleTree(ctx.currentState, 0).root();
+      expect(runtime.historicMerkleTreeCheckRoot(ctx, 0, root1)).toBe(true);
+
+      runtime.historicMerkleTreeInsert(ctx, 0, 200n);
+      const root2 = runtime.decodeMerkleTree(ctx.currentState, 0).root();
+      expect(root2.field).not.toBe(root1.field);
+      // HistoricMerkleTree retains earlier roots alongside the latest root.
+      expect(runtime.historicMerkleTreeCheckRoot(ctx, 0, root1)).toBe(true);
+      expect(runtime.historicMerkleTreeCheckRoot(ctx, 0, root2)).toBe(true);
+
+      // Verify single-step Poseidon Merkle path root matches two-leaf tree root.
+      const pathRoot = runtime.merkleTreePathRoot({
+        leaf: 100n,
+        path: [{ sibling: { field: 200n }, goes_left: true }],
+      });
+      expect(pathRoot.field).toBe(root2.field);
+
+      // Regular MerkleTree only accepts its latest root.
+      runtime.merkleTreeInsert(ctx, 1, 100n);
+      const mRoot1 = runtime.decodeMerkleTree(ctx.currentState, 1).root();
+      runtime.merkleTreeInsert(ctx, 1, 200n);
+      const mRoot2 = runtime.decodeMerkleTree(ctx.currentState, 1).root();
+      expect(runtime.merkleTreeCheckRoot(ctx, 1, mRoot1)).toBe(false);
+      expect(runtime.merkleTreeCheckRoot(ctx, 1, mRoot2)).toBe(true);
     }
   });
 

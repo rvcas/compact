@@ -23,7 +23,7 @@ export circuit get(): Field {
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export enum STATE {
 	unset = 0,
 	set = 1
@@ -98,7 +98,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export let STATE = /* @__PURE__ */ function(STATE) {
 	STATE[STATE["unset"] = 0] = "unset";
 	STATE[STATE["set"] = 1] = "set";
@@ -158,7 +158,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export declare enum STATE {
 	unset = 0,
 	set = 1

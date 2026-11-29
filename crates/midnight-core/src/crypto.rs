@@ -25,8 +25,9 @@ use midnight_serialize::{Deserializable, Serializable};
 use midnight_transient_crypto::curve::{EmbeddedFr, EmbeddedGroupAffine, Fr};
 use midnight_transient_crypto::fab::ValueReprAlignedValue;
 use midnight_transient_crypto::hash::{
-    hash_to_curve as tc_hash_to_curve, hash_to_field as tc_hash_to_field,
-    transient_commit as tc_transient_commit, transient_hash as tc_transient_hash,
+    degrade_to_transient as tc_degrade_to_transient, hash_to_curve as tc_hash_to_curve,
+    hash_to_field as tc_hash_to_field, transient_commit as tc_transient_commit,
+    transient_hash as tc_transient_hash, upgrade_from_transient as tc_upgrade_from_transient,
 };
 use rand::Rng;
 use rand::rngs::OsRng;
@@ -128,10 +129,34 @@ pub fn ec_mul_generator(scalar: EmbeddedFr) -> (Fr, Fr) {
     (prod.x().unwrap_or_default(), prod.y().unwrap_or_default())
 }
 
+/// Negate an affine point `(x, y)` on the embedded JubJub curve.
+pub fn ec_neg(point: (Fr, Fr)) -> Result<(Fr, Fr), MidnightError> {
+    let p = EmbeddedGroupAffine::new(point.0, point.1)
+        .ok_or_else(|| MidnightError::InvalidPoint("point is not on JubJub subgroup".into()))?;
+    let neg = -p;
+    Ok((neg.x().unwrap_or_default(), neg.y().unwrap_or_default()))
+}
+
 /// Hash an aligned value to an affine point `(x, y)` on the embedded JubJub curve.
 pub fn hash_to_curve(value: &AlignedValue) -> (Fr, Fr) {
     let p = tc_hash_to_curve(&ValueReprAlignedValue(value.clone()));
     (p.x().unwrap_or_default(), p.y().unwrap_or_default())
+}
+
+/// Hash field elements directly to an affine point `(x, y)` on the embedded JubJub curve.
+pub fn hash_fields_to_curve(elems: &[Fr]) -> (Fr, Fr) {
+    let p = tc_hash_to_curve(elems);
+    (p.x().unwrap_or_default(), p.y().unwrap_or_default())
+}
+
+/// Upgrade a transient field element to a 32-byte persistent hash value.
+pub fn upgrade_from_transient(fr: Fr) -> [u8; 32] {
+    tc_upgrade_from_transient(fr).0
+}
+
+/// Degrade a 32-byte persistent hash value to a transient field element.
+pub fn degrade_to_transient(bytes: [u8; 32]) -> Fr {
+    tc_degrade_to_transient(HashOutput(bytes))
 }
 
 /// Sample a fresh 32-byte BIP-340 Schnorr signing key.

@@ -124,5 +124,40 @@ mod tests {
             skips.iter().all(Option::is_none),
             "expected no skipped public inputs for counter.increment, got {skips:?}"
         );
+
+        // 4. Real offline Halo2 keygen -> prove -> verify using an ephemeral k-degree test SRS!
+        let test_srs = crate::prover::generate_unsafe_test_params(k).unwrap();
+        let prover = crate::prover::NativeProver::new();
+        prover.insert_params(k, &test_srs).unwrap();
+        let (pk_bytes, vk_bytes, compiled_k) = prover.compile_keys(&zkir.bzkir).unwrap();
+        assert_eq!(compiled_k, k);
+
+        let proved = prover
+            .prove_with_material(&preimage_bytes, &pk_bytes, &zkir.bzkir, None)
+            .unwrap();
+        assert!(!proved.proof_bytes.is_empty());
+
+        // Valid proof verifies cleanly.
+        crate::prover::verify_proof_with_params(
+            &proved.proof_bytes,
+            &vk_bytes,
+            &proved.public_inputs,
+            &test_srs,
+        )
+        .expect("real Halo2 proof should verify");
+
+        // Tampering with a public input must fail verification.
+        let mut tampered_pis = proved.public_inputs.clone();
+        tampered_pis[0] = Fr::from(999_999u64);
+        assert!(
+            crate::prover::verify_proof_with_params(
+                &proved.proof_bytes,
+                &vk_bytes,
+                &tampered_pis,
+                &test_srs,
+            )
+            .is_err(),
+            "tampered statement must fail Halo2 verification"
+        );
     }
 }

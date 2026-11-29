@@ -53,7 +53,9 @@ js-sys = "0.3"
 miette = "7.6"
 midnight-base-crypto = "1.1"
 midnight-coin-structure = "3.0"
+midnight-curves = "0.3"
 midnight-onchain-runtime = "4.0"
+midnight-proofs = "0.8"
 midnight-serialize = "1.2"
 midnight-storage = "3.1"
 midnight-transient-crypto = "3.1"
@@ -85,3 +87,11 @@ wasm-bindgen = "=0.2.129"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+# Fast, compact WebAssembly build profile for `midnight-wasm` (also disables Rust
+# debug alignment checks that trip on 4-byte-aligned C statics in `blst` on wasm32).
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = false
+codegen-units = 16

@@ -57,7 +57,7 @@ export circuit roundtrip_serialize(x: Uint<32>, flag: Boolean): [Uint<32>, Boole
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 type ShieldedSpend = {
 	nullifier: Uint8Array;
 };
@@ -268,7 +268,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export const pureCircuits = {};
 export const ledger = (state) => {
 	return {
@@ -422,7 +422,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
 	relay_add(context: __compactRuntime.CircuitContext<T>, value: bigint): __compactRuntime.CircuitResults<T, bigint>;

@@ -36,6 +36,8 @@ export interface CompactVitePluginOptions {
     readonly source: string;
     readonly outDir: string;
     readonly skipZk?: boolean;
+    /** Runtime import specifier (defaults to `"@rvcas/midnight/compact"`). */
+    readonly runtime?: string;
   }>;
 }
 
@@ -59,6 +61,7 @@ export function compact(options: CompactVitePluginOptions = {}): CompactVitePlug
     entry: NonNullable<CompactVitePluginOptions["contracts"]>[number],
   ): Promise<void> {
     const args = ["build", entry.source, entry.outDir];
+    if (entry.runtime) args.push("--runtime", entry.runtime);
     if (entry.skipZk) args.push("--skip-zk");
     await execFileAsync(bin, args);
   }

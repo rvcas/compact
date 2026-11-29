@@ -35,7 +35,7 @@ export circuit sample(acct: AccountId, v: Vector<3, Field>): [Field, Vector<2, F
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 type Pair_Field_AccountId = {
 	first: bigint;
 	second: AccountId;
@@ -159,7 +159,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 function _bump_two(context) {
 	for (let i = 0n; i < 2n; i = i + 1n) {
 		__compactRuntime.queryLedger(context, [
@@ -264,7 +264,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type AccountId = Uint8Array;
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {

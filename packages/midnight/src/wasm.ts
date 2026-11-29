@@ -67,6 +67,18 @@ export const wasmEngine: MidnightEngine = {
   hashToField(data: Uint8Array): Uint8Array {
     return wasm.hashToField(data);
   },
+  persistentHash(data: Uint8Array): Uint8Array {
+    return wasm.persistentHash(data);
+  },
+  persistentCommit(data: Uint8Array, opening: Uint8Array): Uint8Array {
+    return wasm.persistentCommit(data, opening);
+  },
+  upgradeFromTransient(frBytes: Uint8Array): Uint8Array {
+    return wasm.upgradeFromTransient(frBytes);
+  },
+  degradeToTransient(bytes: Uint8Array): Uint8Array {
+    return wasm.degradeToTransient(bytes);
+  },
   ecAdd(a: EcPoint, b: EcPoint): EcPoint {
     return wasm.ecAdd(a.x, a.y, b.x, b.y) as EcPoint;
   },
@@ -75,6 +87,12 @@ export const wasmEngine: MidnightEngine = {
   },
   ecMulGenerator(scalar: Uint8Array): EcPoint {
     return wasm.ecMulGenerator(scalar) as EcPoint;
+  },
+  ecNeg(point: EcPoint): EcPoint {
+    return wasm.ecNeg(point.x, point.y) as EcPoint;
+  },
+  hashFieldsToCurve(elems: Uint8Array[]): EcPoint {
+    return wasm.hashFieldsToCurve(elems) as EcPoint;
   },
   sampleCommCommRand(): Uint8Array {
     return wasm.sampleCommCommRand();
@@ -130,6 +148,17 @@ export const wasmEngine: MidnightEngine = {
   },
   verifyProof(proofBytes: Uint8Array, vkBytes: Uint8Array, publicInputs: Uint8Array[]): boolean {
     return wasm.verifyProof(proofBytes, vkBytes, publicInputs);
+  },
+  generateUnsafeTestParams(k: number): Uint8Array {
+    return wasm.generateUnsafeTestParams(k);
+  },
+  verifyProofWithParams(
+    proofBytes: Uint8Array,
+    vkBytes: Uint8Array,
+    publicInputs: Uint8Array[],
+    paramsBytes: Uint8Array,
+  ): boolean {
+    return wasm.verifyProofWithParams(proofBytes, vkBytes, publicInputs, paramsBytes);
   },
 };
 

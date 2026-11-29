@@ -17,19 +17,31 @@
  * Node.js conditional export entry for `@rvcas/midnight/compact`.
  *
  * Automatically binds all Compact runtime helpers to the native `napi-rs` engine
- * without any global mutation or manual `useNativeEngine()` setup call.
+ * without any global mutation or manual setup call.
  */
 
 import {
   StateValue as BaseStateValue,
   createCircuitContext as baseCreateCircuitContext,
+  degradeToTransient as baseDegradeToTransient,
   ecAdd as baseEcAdd,
+  ecMul as baseEcMul,
   ecMulGenerator as baseEcMulGenerator,
+  ecNeg as baseEcNeg,
   emptyContractState as baseEmptyContractState,
+  hashToCurve as baseHashToCurve,
+  merkleTreePathRoot as baseMerkleTreePathRoot,
+  persistentCommit as basePersistentCommit,
+  persistentHash as basePersistentHash,
+  transientCommit as baseTransientCommit,
   transientHash as baseTransientHash,
+  upgradeFromTransient as baseUpgradeFromTransient,
   type CircuitContext,
   type ConstructorContext,
   type ConstructorResult,
+  type JubjubPoint,
+  type MerkleTreeDigest,
+  type MerkleTreePath,
 } from "./compact.js";
 import type { MidnightEngine } from "./engine.js";
 import { nativeEngine } from "./node.js";
@@ -47,10 +59,48 @@ export {
   assert,
   bigIntToLeBytes,
   buildProofPreimage,
+  callWitness,
+  constructJubjubPoint,
+  convertBigintToBytes,
+  convertBytesToField,
+  convertNumericToJubjubScalar,
+  counterDecrement,
+  counterIncrement,
+  counterLessThan,
+  decodeCell,
   decodeCounter,
+  decodeList,
+  decodeMap,
+  decodeMerkleTree,
+  decodeSet,
+  defaultAdt,
+  emitEvent,
   equal,
+  historicMerkleTreeCheckRoot,
+  historicMerkleTreeInsert,
+  jubjubPointX,
+  jubjubPointY,
   leBytesToBigInt,
+  listHead,
+  listIsEmpty,
+  listLength,
+  listPopFront,
+  listPushFront,
+  mapInsert,
+  mapInsertDefault,
+  mapLookup,
+  mapMember,
+  merkleTreeCheckRoot,
+  merkleTreeInsert,
+  merkleTreeIsFull,
+  ownPublicKey,
   queryLedger,
+  readCell,
+  resetToDefault,
+  setInsert,
+  setMember,
+  writeCell,
+  type AdtKind,
   type AlignedValue,
   type Alignment,
   type AlignmentAtom,
@@ -60,14 +110,29 @@ export {
   type CompactType,
   type ConstructorContext,
   type ConstructorResult,
+  type JubjubPoint,
+  type LedgerListView,
+  type LedgerMapView,
+  type LedgerMerkleTreeView,
+  type LedgerPath,
+  type LedgerSetView,
+  type Maybe,
+  type MerkleTreeDigest,
+  type MerkleTreePath,
+  type MerkleTreePathEntry,
   type PartialProofData,
   type Value,
+  type WitnessContext,
 } from "./compact.js";
 
 /** Tagged-serialized Impact VM `StateValue` defaulting to the Node.js native engine. */
 export class StateValue extends BaseStateValue {
-  constructor(bytes: Uint8Array, engine: MidnightEngine = nativeEngine) {
-    super(bytes, engine);
+  constructor(
+    bytes: Uint8Array,
+    engine: MidnightEngine = nativeEngine,
+    slots: Map<number, unknown> = new Map(),
+  ) {
+    super(bytes, engine, slots);
   }
 
   static override empty(engine: MidnightEngine = nativeEngine): BaseStateValue {
@@ -93,6 +158,7 @@ export function createCircuitContext<PS>(options: {
   privateState: PS;
   state: BaseStateValue;
   contractAddress?: Uint8Array;
+  coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
 }): CircuitContext<PS> {
   return baseCreateCircuitContext({
@@ -114,21 +180,75 @@ export function emptyContractState<PS>(
   );
 }
 
-export function transientHash(elems: bigint[], engine: MidnightEngine = nativeEngine): bigint {
-  return baseTransientHash(elems, engine);
+export function persistentHash(value: unknown, engine: MidnightEngine = nativeEngine): Uint8Array {
+  return basePersistentHash(value, engine);
+}
+
+export function persistentCommit(
+  value: unknown,
+  opening: Uint8Array,
+  engine: MidnightEngine = nativeEngine,
+): Uint8Array {
+  return basePersistentCommit(value, opening, engine);
+}
+
+export function transientHash(value: unknown, engine: MidnightEngine = nativeEngine): bigint {
+  return baseTransientHash(value, engine);
+}
+
+export function transientCommit(
+  value: unknown,
+  opening: bigint,
+  engine: MidnightEngine = nativeEngine,
+): bigint {
+  return baseTransientCommit(value, opening, engine);
+}
+
+export function upgradeFromTransient(
+  value: bigint,
+  engine: MidnightEngine = nativeEngine,
+): Uint8Array {
+  return baseUpgradeFromTransient(value, engine);
+}
+
+export function degradeToTransient(
+  bytes: Uint8Array,
+  engine: MidnightEngine = nativeEngine,
+): bigint {
+  return baseDegradeToTransient(bytes, engine);
 }
 
 export function ecAdd(
-  a: { readonly x: bigint; readonly y: bigint },
-  b: { readonly x: bigint; readonly y: bigint },
+  a: JubjubPoint,
+  b: JubjubPoint,
   engine: MidnightEngine = nativeEngine,
-): { readonly x: bigint; readonly y: bigint } {
+): JubjubPoint {
   return baseEcAdd(a, b, engine);
 }
 
-export function ecMulGenerator(
+export function ecMul(
+  point: JubjubPoint,
   scalar: bigint,
   engine: MidnightEngine = nativeEngine,
-): { readonly x: bigint; readonly y: bigint } {
+): JubjubPoint {
+  return baseEcMul(point, scalar, engine);
+}
+
+export function ecMulGenerator(scalar: bigint, engine: MidnightEngine = nativeEngine): JubjubPoint {
   return baseEcMulGenerator(scalar, engine);
+}
+
+export function ecNeg(point: JubjubPoint, engine: MidnightEngine = nativeEngine): JubjubPoint {
+  return baseEcNeg(point, engine);
+}
+
+export function hashToCurve(value: unknown, engine: MidnightEngine = nativeEngine): JubjubPoint {
+  return baseHashToCurve(value, engine);
+}
+
+export function merkleTreePathRoot<T>(
+  path: MerkleTreePath<T>,
+  engine: MidnightEngine = nativeEngine,
+): MerkleTreeDigest {
+  return baseMerkleTreePathRoot(path, engine);
 }

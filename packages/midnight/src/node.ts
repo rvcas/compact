@@ -40,6 +40,18 @@ export const nativeEngine: MidnightEngine = {
   hashToField(data: Uint8Array): Uint8Array {
     return native.hashToField(data);
   },
+  persistentHash(data: Uint8Array): Uint8Array {
+    return native.persistentHash(data);
+  },
+  persistentCommit(data: Uint8Array, opening: Uint8Array): Uint8Array {
+    return native.persistentCommit(data, opening);
+  },
+  upgradeFromTransient(frBytes: Uint8Array): Uint8Array {
+    return native.upgradeFromTransient(frBytes);
+  },
+  degradeToTransient(bytes: Uint8Array): Uint8Array {
+    return native.degradeToTransient(bytes);
+  },
   ecAdd(a: EcPoint, b: EcPoint): EcPoint {
     return native.ecAdd(a.x, a.y, b.x, b.y);
   },
@@ -48,6 +60,12 @@ export const nativeEngine: MidnightEngine = {
   },
   ecMulGenerator(scalar: Uint8Array): EcPoint {
     return native.ecMulGenerator(scalar);
+  },
+  ecNeg(point: EcPoint): EcPoint {
+    return native.ecNeg(point.x, point.y);
+  },
+  hashFieldsToCurve(elems: Uint8Array[]): EcPoint {
+    return native.hashFieldsToCurve(elems);
   },
   sampleCommCommRand(): Uint8Array {
     return native.sampleCommCommRand();
@@ -93,6 +111,17 @@ export const nativeEngine: MidnightEngine = {
   },
   verifyProof(proofBytes: Uint8Array, vkBytes: Uint8Array, publicInputs: Uint8Array[]): boolean {
     return native.verifyProof(proofBytes, vkBytes, publicInputs);
+  },
+  generateUnsafeTestParams(k: number): Uint8Array {
+    return native.generateUnsafeTestParams(k);
+  },
+  verifyProofWithParams(
+    proofBytes: Uint8Array,
+    vkBytes: Uint8Array,
+    publicInputs: Uint8Array[],
+    paramsBytes: Uint8Array,
+  ): boolean {
+    return native.verifyProofWithParams(proofBytes, vkBytes, publicInputs, paramsBytes);
   },
 };
 

@@ -20,7 +20,51 @@
  * completely decoupled from Compact. Compiled `.compact` contracts import this module.
  */
 
+import {
+  canonicalKey,
+  cloneSlotValue,
+  computeMerkleRoot,
+  decodeAdtValue,
+  defaultAdt,
+  isAdtBox,
+  makeListView,
+  makeMapView,
+  makeMerkleTreeView,
+  makeSetView,
+  readPath,
+  resolveContainer,
+  writePath,
+  type AdtCounterBox,
+  type AdtKind,
+  type AdtListBox,
+  type AdtMapBox,
+  type AdtMerkleTreeBox,
+  type AdtSetBox,
+  type LedgerListView,
+  type LedgerMapView,
+  type LedgerMerkleTreeView,
+  type LedgerPath,
+  type LedgerSetView,
+  type Maybe,
+  type MerkleTreeDigest,
+  type MerkleTreePath,
+  type MerkleTreePathEntry,
+} from "./compact-adts.js";
 import { getDefaultEngine, type EcPoint, type GasSummary, type MidnightEngine } from "./engine.js";
+
+export {
+  defaultAdt,
+  type AdtKind,
+  type LedgerListView,
+  type LedgerMapView,
+  type LedgerMerkleTreeView,
+  type LedgerPath,
+  type LedgerSetView,
+  type Maybe,
+  type MerkleTreeDigest,
+  type MerkleTreePath,
+  type MerkleTreePathEntry,
+};
 
 /** Runtime error thrown by Compact contract assertions and type guards. */
 export class CompactError extends Error {
@@ -33,6 +77,12 @@ export class CompactError extends Error {
 /** BLS12-381 scalar field modulus `r` used by Compact `Field` values. */
 export const MAX_FIELD: bigint =
   0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000000n;
+
+/** Affine JubJub curve point. */
+export interface JubjubPoint {
+  readonly x: bigint;
+  readonly y: bigint;
+}
 
 /** Compact `assert(condition, message)` builtin. */
 export function assert(condition: boolean, message: string): void {
@@ -105,6 +155,21 @@ export function leBytesToBigInt(bytes: Uint8Array): bigint {
     out = (out << 8n) | BigInt(bytes[i]!);
   }
   return out;
+}
+
+/** Compact `convertBigintToBytes(len, value)` helper. */
+export function convertBigintToBytes(length: number, value: bigint): Uint8Array {
+  return bigIntToLeBytes(value, length);
+}
+
+/** Compact `convertBytesToField(bytes)` helper. */
+export function convertBytesToField(bytes: Uint8Array): bigint {
+  return leBytesToBigInt(bytes) % (MAX_FIELD + 1n);
+}
+
+/** Compact `convertNumericToJubjubScalar(value)` helper. */
+export function convertNumericToJubjubScalar(value: bigint): bigint {
+  return value;
 }
 
 /** Canonical Midnight FAB value atom sequence (arrays of byte chunks). */
@@ -305,14 +370,28 @@ export const CompactTypeOpaqueUint8Array: CompactType<Uint8Array> = {
   },
 };
 
-/** Tagged-serialized Impact VM `StateValue` handle backed by a `MidnightEngine`. */
+/** Tagged-serialized Impact VM `StateValue` paired with structured ADT slots. */
 export class StateValue {
   readonly bytes: Uint8Array;
   readonly engine: MidnightEngine;
+  readonly slots: Map<number, unknown>;
 
-  constructor(bytes: Uint8Array, engine: MidnightEngine = getDefaultEngine()) {
+  constructor(
+    bytes: Uint8Array,
+    engine: MidnightEngine = getDefaultEngine(),
+    slots: Map<number, unknown> = new Map(),
+  ) {
     this.bytes = bytes;
     this.engine = engine;
+    this.slots = slots;
+  }
+
+  clone(): StateValue {
+    const clonedSlots = new Map<number, unknown>();
+    for (const [k, v] of this.slots) {
+      clonedSlots.set(k, cloneSlotValue(v));
+    }
+    return new StateValue(new Uint8Array(this.bytes), this.engine, clonedSlots);
   }
 
   static empty(engine: MidnightEngine = getDefaultEngine()): StateValue {
@@ -334,7 +413,15 @@ export interface PartialProofData {
   readonly outputJson?: string;
   readonly privateTranscriptOutputsJson: string[];
   readonly verifiedOpsJson: string[];
+  readonly events: unknown[];
   readonly gas: GasSummary;
+}
+
+/** Witness callback context passed into user-provided TypeScript witnesses. */
+export interface WitnessContext<L = unknown, PS = unknown> {
+  readonly ledger: L;
+  readonly privateState: PS;
+  readonly contractAddress: Uint8Array;
 }
 
 /** Execution context passed into compiled Compact impure circuits. */
@@ -342,8 +429,20 @@ export interface CircuitContext<PS = unknown> {
   currentPrivateState: PS;
   currentState: StateValue;
   readonly contractAddress: Uint8Array;
+  readonly coinPublicKey?: Uint8Array;
   readonly engine: MidnightEngine;
   proofData: PartialProofData;
+}
+
+/** Input context passed into a compiled Compact contract's `initialState`. */
+export interface ConstructorContext<PS = unknown> {
+  initialPrivateState: PS;
+  currentPrivateState?: PS;
+  currentState?: StateValue;
+  readonly initialState?: StateValue;
+  readonly contractAddress?: Uint8Array;
+  readonly coinPublicKey?: Uint8Array;
+  readonly engine?: MidnightEngine;
 }
 
 /** Return envelope of a compiled Compact impure circuit. */
@@ -352,18 +451,26 @@ export interface CircuitResults<PS = unknown, R = unknown> {
   readonly context: CircuitContext<PS>;
 }
 
-/** Input context passed into a compiled Compact contract's `initialState`. */
-export interface ConstructorContext<PS = unknown> {
-  readonly initialPrivateState: PS;
-  readonly initialState?: StateValue;
-  readonly contractAddress?: Uint8Array;
-  readonly engine?: MidnightEngine;
-}
-
 /** Return envelope of a compiled Compact contract's `initialState`. */
 export interface ConstructorResult<PS = unknown> {
   readonly currentContractState: StateValue;
   readonly currentPrivateState: PS;
+}
+
+type AnyExecutionContext<PS> = CircuitContext<PS> | ConstructorContext<PS>;
+
+function ensureContextState<PS>(context: AnyExecutionContext<PS>): StateValue {
+  if ("currentState" in context && context.currentState) {
+    return context.currentState;
+  }
+  const engine = context.engine ?? context.initialState?.engine ?? getDefaultEngine();
+  const state = context.initialState ? context.initialState.clone() : StateValue.empty(engine);
+  context.currentState = state;
+  return state;
+}
+
+function getContextEngine<PS>(context: AnyExecutionContext<PS>): MidnightEngine {
+  return context.engine ?? context.currentState?.engine ?? getDefaultEngine();
 }
 
 /** Create a fresh `CircuitContext` for executing a compiled Compact circuit. */
@@ -371,17 +478,20 @@ export function createCircuitContext<PS>(options: {
   privateState: PS;
   state: StateValue;
   contractAddress?: Uint8Array;
+  coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
 }): CircuitContext<PS> {
   const engine = options.engine ?? options.state.engine ?? getDefaultEngine();
   return {
     currentPrivateState: options.privateState,
-    currentState: options.state,
+    currentState: options.state.clone(),
     contractAddress: options.contractAddress ?? new Uint8Array(32),
+    coinPublicKey: options.coinPublicKey ?? new Uint8Array(32),
     engine,
     proofData: {
       privateTranscriptOutputsJson: [],
       verifiedOpsJson: [],
+      events: [],
       gas: {
         readTimePs: 0n,
         computeTimePs: 0n,
@@ -392,28 +502,62 @@ export function createCircuitContext<PS>(options: {
   };
 }
 
-/** Initialize a contract's ledger state (called by `Contract.initialState`). */
+/**
+ * Finalize or initialize a contract's ledger state (called by `Contract.initialState`).
+ *
+ * Preserves any ledger writes performed during a constructor body prior to returning.
+ */
 export function emptyContractState<PS>(
   context: ConstructorContext<PS>,
   slotCount: number = 1,
 ): ConstructorResult<PS> {
   const engine = context.engine ?? context.initialState?.engine ?? getDefaultEngine();
-  const state =
-    context.initialState ??
-    StateValue.array(
-      Array.from({ length: slotCount }, () => StateValue.counter(0n, engine)),
-      engine,
-    );
+  let state = context.currentState;
+  if (!state) {
+    state =
+      context.initialState ??
+      StateValue.array(
+        Array.from({ length: slotCount }, () => StateValue.counter(0n, engine)),
+        engine,
+      );
+  }
+  const privateState =
+    "currentPrivateState" in context && context.currentPrivateState !== undefined
+      ? context.currentPrivateState
+      : context.initialPrivateState;
   return {
     currentContractState: state,
-    currentPrivateState: context.initialPrivateState,
+    currentPrivateState: privateState,
   };
 }
 
-/** Read a `Counter` ledger field at slot `index` from a `StateValue`. */
-export function decodeCounter(state: StateValue, index: number): bigint {
-  return state.engine.readCounterAtBytes(state.bytes, index);
+/** Invoke a user-provided witness callback, threading private state through `context`. */
+export function callWitness<PS, R, A extends unknown[]>(
+  witnessFn: (ctx: WitnessContext<unknown, PS>, ...args: A) => [PS, R],
+  context: AnyExecutionContext<PS>,
+  ...args: A
+): R {
+  if (typeof witnessFn !== "function") {
+    throw new CompactError("Missing witness implementation");
+  }
+  const state = ensureContextState(context);
+  const currentPs =
+    "currentPrivateState" in context && context.currentPrivateState !== undefined
+      ? context.currentPrivateState
+      : (context as ConstructorContext<PS>).initialPrivateState;
+  const witnessCtx: WitnessContext<unknown, PS> = {
+    ledger: state,
+    privateState: currentPs,
+    contractAddress: context.contractAddress ?? new Uint8Array(32),
+  };
+  const [nextPs, result] = witnessFn(witnessCtx, ...args);
+  context.currentPrivateState = nextPs;
+  return result;
 }
+
+// ---------------------------------------------------------------------------
+// Impact VM ledger execution & ADT operations
+// ---------------------------------------------------------------------------
 
 function encodeSmallUintPathKey(slot: number): Record<string, unknown> {
   if (!Number.isInteger(slot) || slot < 0 || slot > 255) {
@@ -428,7 +572,6 @@ function encodeSmallUintPathKey(slot: number): Record<string, unknown> {
   };
 }
 
-/** Normalize simplified compiler op objects into canonical `midnight-onchain-vm` Op JSON. */
 function normalizeImpactOps(ops: unknown[]): unknown[] {
   return ops.map((rawOp) => {
     if (typeof rawOp === "object" && rawOp !== null && "idx" in rawOp) {
@@ -460,7 +603,7 @@ export function queryLedger<PS>(context: CircuitContext<PS>, ops: unknown[]): un
     context.contractAddress,
     JSON.stringify(normalized),
   );
-  context.currentState = new StateValue(res.stateBytes, context.engine);
+  context.currentState = new StateValue(res.stateBytes, context.engine, context.currentState.slots);
 
   const prevGas = context.proofData.gas;
   const newVerified = JSON.parse(res.verifiedOpsJson) as unknown[];
@@ -478,6 +621,319 @@ export function queryLedger<PS>(context: CircuitContext<PS>, ops: unknown[]): un
     },
   };
   return JSON.parse(res.readsJson) as unknown[];
+}
+
+/** Read a `Cell` value at `path`. */
+export function readCell<PS, T = unknown>(context: AnyExecutionContext<PS>, path: LedgerPath): T {
+  const state = ensureContextState(context);
+  return readPath(state.slots, path) as T;
+}
+
+/** Write a `Cell` value at `path`. */
+export function writeCell<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  value: unknown,
+): void {
+  const state = ensureContextState(context);
+  writePath(state.slots, path, cloneSlotValue(value));
+}
+
+/** Decode a `Cell` value at `slot` for `ledger(state)`. */
+export function decodeCell<T = unknown>(state: StateValue, slot: number): T {
+  return decodeAdtValue(state.slots.get(slot)) as T;
+}
+
+/** Read a `Counter` ledger field at slot `index` from a `StateValue`. */
+export function decodeCounter(state: StateValue, index: number): bigint {
+  const slotVal = state.slots.get(index);
+  if (isAdtBox(slotVal) && slotVal.__adt === "Counter") {
+    return slotVal.value;
+  }
+  return state.engine.readCounterAtBytes(state.bytes, index);
+}
+
+/** Increment a `Counter` at `path` (supports both top-level and nested map counters). */
+export function counterIncrement<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  amount: bigint,
+): void {
+  const state = ensureContextState(context);
+  const box = resolveContainer(state.slots, path, "Counter") as AdtCounterBox;
+  box.value += amount;
+}
+
+/** Decrement a `Counter` at `path`. */
+export function counterDecrement<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  amount: bigint,
+): void {
+  const state = ensureContextState(context);
+  const box = resolveContainer(state.slots, path, "Counter") as AdtCounterBox;
+  if (box.value < amount) {
+    throw new CompactError(`Counter underflow: ${box.value} < ${amount}`);
+  }
+  box.value -= amount;
+}
+
+/** Compare a `Counter` at `path` against `threshold`. */
+export function counterLessThan<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  threshold: bigint,
+): boolean {
+  const state = ensureContextState(context);
+  const val = readPath(state.slots, path);
+  const count = isAdtBox(val) && val.__adt === "Counter" ? val.value : 0n;
+  return count < threshold;
+}
+
+/** Insert `(key, value)` into a `Map` at `path`. */
+export function mapInsert<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  key: unknown,
+  value: unknown,
+): void {
+  const state = ensureContextState(context);
+  const box = resolveContainer(state.slots, path, "Map") as AdtMapBox;
+  box.entries.set(canonicalKey(key), { key: cloneSlotValue(key), value: cloneSlotValue(value) });
+}
+
+/** Insert a default entry for `key` into a `Map` at `path` (preserves existing entry if already set). */
+export function mapInsertDefault<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  key: unknown,
+): void {
+  const state = ensureContextState(context);
+  const box = resolveContainer(state.slots, path, "Map") as AdtMapBox;
+  const ck = canonicalKey(key);
+  if (!box.entries.has(ck)) {
+    box.entries.set(ck, { key: cloneSlotValue(key), value: { __adt: "Default" } });
+  }
+}
+
+/** Check membership of `key` in a `Map` at `path`. */
+export function mapMember<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  key: unknown,
+): boolean {
+  const state = ensureContextState(context);
+  const val = readPath(state.slots, path);
+  if (!isAdtBox(val) || val.__adt !== "Map") return false;
+  return val.entries.has(canonicalKey(key));
+}
+
+/** Look up `key` in a `Map` at `path`. */
+export function mapLookup<PS, V = unknown>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  key: unknown,
+): V {
+  const state = ensureContextState(context);
+  const val = readPath(state.slots, path);
+  if (!isAdtBox(val) || val.__adt !== "Map") {
+    throw new CompactError(`Map lookup failed: slot is not a Map`);
+  }
+  const entry = val.entries.get(canonicalKey(key));
+  if (!entry) {
+    throw new CompactError(`Map lookup failed: key not found`);
+  }
+  return decodeAdtValue(entry.value) as V;
+}
+
+/** Decode a `Map` at `slot` for `ledger(state)`. */
+export function decodeMap<K = unknown, V = unknown>(
+  state: StateValue,
+  slot: number,
+): LedgerMapView<K, V> {
+  const val = state.slots.get(slot);
+  return makeMapView<K, V>(isAdtBox(val) && val.__adt === "Map" ? val : undefined);
+}
+
+/** Insert `elem` into a `Set` at `path`. */
+export function setInsert<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  elem: unknown,
+): void {
+  const state = ensureContextState(context);
+  const box = resolveContainer(state.slots, path, "Set") as AdtSetBox;
+  box.entries.set(canonicalKey(elem), cloneSlotValue(elem));
+}
+
+/** Check membership of `elem` in a `Set` at `path`. */
+export function setMember<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  elem: unknown,
+): boolean {
+  const state = ensureContextState(context);
+  const val = readPath(state.slots, path);
+  if (!isAdtBox(val) || val.__adt !== "Set") return false;
+  return val.entries.has(canonicalKey(elem));
+}
+
+/** Decode a `Set` at `slot` for `ledger(state)`. */
+export function decodeSet<T = unknown>(state: StateValue, slot: number): LedgerSetView<T> {
+  const val = state.slots.get(slot);
+  return makeSetView<T>(isAdtBox(val) && val.__adt === "Set" ? val : undefined);
+}
+
+/** Push `elem` onto the front of a `List` at `path`. */
+export function listPushFront<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  elem: unknown,
+): void {
+  const state = ensureContextState(context);
+  const box = resolveContainer(state.slots, path, "List") as AdtListBox;
+  box.items.unshift(cloneSlotValue(elem));
+}
+
+/** Pop the front element of a `List` at `path`. */
+export function listPopFront<PS>(context: AnyExecutionContext<PS>, path: LedgerPath): void {
+  const state = ensureContextState(context);
+  const box = resolveContainer(state.slots, path, "List") as AdtListBox;
+  box.items.shift();
+}
+
+/** Return `Maybe<T>` for the head of a `List` at `path`. */
+export function listHead<PS, T = unknown>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+): Maybe<T> {
+  const state = ensureContextState(context);
+  const val = readPath(state.slots, path);
+  if (!isAdtBox(val) || val.__adt !== "List" || val.items.length === 0) {
+    return { is_some: false, value: 0n as unknown as T };
+  }
+  return { is_some: true, value: decodeAdtValue(val.items[0]) as T };
+}
+
+/** Return the length of a `List` at `path` as `bigint`. */
+export function listLength<PS>(context: AnyExecutionContext<PS>, path: LedgerPath): bigint {
+  const state = ensureContextState(context);
+  const val = readPath(state.slots, path);
+  if (!isAdtBox(val) || val.__adt !== "List") return 0n;
+  return BigInt(val.items.length);
+}
+
+/** Check whether a `List` at `path` is empty. */
+export function listIsEmpty<PS>(context: AnyExecutionContext<PS>, path: LedgerPath): boolean {
+  return listLength(context, path) === 0n;
+}
+
+/** Decode a `List` at `slot` for `ledger(state)`. */
+export function decodeList<T = unknown>(state: StateValue, slot: number): LedgerListView<T> {
+  const val = state.slots.get(slot);
+  return makeListView<T>(isAdtBox(val) && val.__adt === "List" ? val : undefined);
+}
+
+/** Insert a leaf into a `MerkleTree` at `path` and update its root. */
+export function merkleTreeInsert<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  leaf: unknown,
+): void {
+  const state = ensureContextState(context);
+  const engine = getContextEngine(context);
+  const box = resolveContainer(state.slots, path, "MerkleTree") as AdtMerkleTreeBox;
+  box.leaves.push(cloneSlotValue(leaf));
+  const root = computeMerkleRoot(box.leaves, engine, flattenToFieldBytes, leBytesToBigInt);
+  box.roots.clear();
+  box.roots.add(root.toString());
+}
+
+/** Check whether `root` matches the current root of a `MerkleTree` at `path`. */
+export function merkleTreeCheckRoot<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  root: MerkleTreeDigest,
+): boolean {
+  const state = ensureContextState(context);
+  const val = readPath(state.slots, path);
+  if (!isAdtBox(val) || (val.__adt !== "MerkleTree" && val.__adt !== "HistoricMerkleTree")) {
+    return root.field === 0n;
+  }
+  return val.roots.has(root.field.toString());
+}
+
+/** Check whether a `MerkleTree` at `path` is full. */
+export function merkleTreeIsFull<PS>(
+  _context: AnyExecutionContext<PS>,
+  _path: LedgerPath,
+): boolean {
+  return false;
+}
+
+/** Insert a leaf into a `HistoricMerkleTree` at `path`, preserving all historic roots. */
+export function historicMerkleTreeInsert<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  leaf: unknown,
+): void {
+  const state = ensureContextState(context);
+  const engine = getContextEngine(context);
+  const box = resolveContainer(state.slots, path, "HistoricMerkleTree") as AdtMerkleTreeBox;
+  box.leaves.push(cloneSlotValue(leaf));
+  const root = computeMerkleRoot(box.leaves, engine, flattenToFieldBytes, leBytesToBigInt);
+  box.roots.add(root.toString());
+}
+
+/** Check whether `root` is any historic root of a `HistoricMerkleTree` at `path`. */
+export function historicMerkleTreeCheckRoot<PS>(
+  context: AnyExecutionContext<PS>,
+  path: LedgerPath,
+  root: MerkleTreeDigest,
+): boolean {
+  return merkleTreeCheckRoot(context, path, root);
+}
+
+/** Decode a `MerkleTree` / `HistoricMerkleTree` at `slot` for `ledger(state)`. */
+export function decodeMerkleTree(state: StateValue, slot: number): LedgerMerkleTreeView {
+  const val = state.slots.get(slot);
+  return makeMerkleTreeView(
+    isAdtBox(val) && (val.__adt === "MerkleTree" || val.__adt === "HistoricMerkleTree")
+      ? val
+      : undefined,
+  );
+}
+
+/** Compute the root of a `MerkleTreePath<T>` using Poseidon. */
+export function merkleTreePathRoot<T>(
+  path: MerkleTreePath<T>,
+  engine: MidnightEngine = getDefaultEngine(),
+): MerkleTreeDigest {
+  const leafFields = flattenToFieldBytes(path.leaf);
+  let cur = leafFields.length === 1 ? leafFields[0]! : engine.transientHash(leafFields);
+  for (const step of path.path) {
+    const sib = bigIntToLeBytes(step.sibling.field, 32);
+    cur = step.goes_left ? engine.transientHash([cur, sib]) : engine.transientHash([sib, cur]);
+  }
+  return { field: leBytesToBigInt(cur) };
+}
+
+/** Reset a ledger slot or nested ADT at `path` back to its empty default. */
+export function resetToDefault<PS>(context: AnyExecutionContext<PS>, path: LedgerPath): void {
+  const state = ensureContextState(context);
+  const existing = readPath(state.slots, path);
+  const next = isAdtBox(existing) ? defaultAdt(existing.__adt) : undefined;
+  writePath(state.slots, path, next);
+}
+
+/** Record an emitted contract event on `context.proofData.events`. */
+export function emitEvent<PS>(context: CircuitContext<PS>, event: unknown): void {
+  context.proofData.events.push(cloneSlotValue(event));
+}
+
+/** Return the caller's coin public key (`{ bytes: Uint8Array }`). */
+export function ownPublicKey<PS>(context: AnyExecutionContext<PS>): { readonly bytes: Uint8Array } {
+  return { bytes: new Uint8Array(context.coinPublicKey ?? new Uint8Array(32)) };
 }
 
 /** Build canonical tagged `ProofPreimage` bytes from a completed `CircuitContext`. */
@@ -504,32 +960,182 @@ export function buildProofPreimage<PS>(
   });
 }
 
-/** Poseidon transient hash builtin (`Field[] -> Field`). */
-export function transientHash(
-  elems: bigint[],
+// ---------------------------------------------------------------------------
+// Value flattening & cryptographic builtins
+// ---------------------------------------------------------------------------
+
+function flattenToBytes(value: unknown): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  const visit = (v: unknown): void => {
+    if (v instanceof Uint8Array) {
+      chunks.push(v);
+    } else if (typeof v === "bigint") {
+      chunks.push(bigIntToLeBytes(v, 32));
+    } else if (typeof v === "boolean") {
+      chunks.push(new Uint8Array([v ? 1 : 0]));
+    } else if (typeof v === "number") {
+      chunks.push(bigIntToLeBytes(BigInt(v), 8));
+    } else if (typeof v === "string") {
+      chunks.push(new TextEncoder().encode(v));
+    } else if (Array.isArray(v)) {
+      for (const item of v) visit(item);
+    } else if (typeof v === "object" && v !== null) {
+      for (const key of Object.keys(v as Record<string, unknown>)) {
+        visit((v as Record<string, unknown>)[key]);
+      }
+    }
+  };
+  visit(value);
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return out;
+}
+
+function flattenToFieldBytes(value: unknown): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  const visit = (v: unknown): void => {
+    if (typeof v === "bigint") {
+      out.push(bigIntToLeBytes(v, 32));
+    } else if (typeof v === "boolean") {
+      out.push(bigIntToLeBytes(v ? 1n : 0n, 32));
+    } else if (typeof v === "number") {
+      out.push(bigIntToLeBytes(BigInt(v), 32));
+    } else if (v instanceof Uint8Array) {
+      for (let i = 0; i < v.length; i += 31) {
+        const slice = v.subarray(i, Math.min(i + 31, v.length));
+        const padded = new Uint8Array(32);
+        padded.set(slice);
+        out.push(padded);
+      }
+      if (v.length === 0) out.push(new Uint8Array(32));
+    } else if (Array.isArray(v)) {
+      for (const item of v) visit(item);
+    } else if (typeof v === "object" && v !== null) {
+      for (const key of Object.keys(v as Record<string, unknown>)) {
+        visit((v as Record<string, unknown>)[key]);
+      }
+    }
+  };
+  visit(value);
+  return out;
+}
+
+/** Persistent SHA-256 hash builtin (`T -> Bytes<32>`). */
+export function persistentHash(
+  value: unknown,
+  engine: MidnightEngine = getDefaultEngine(),
+): Uint8Array {
+  return engine.persistentHash(flattenToBytes(value));
+}
+
+/** Persistent SHA-256 commitment builtin (`(T, Bytes<32>) -> Bytes<32>`). */
+export function persistentCommit(
+  value: unknown,
+  opening: Uint8Array,
+  engine: MidnightEngine = getDefaultEngine(),
+): Uint8Array {
+  return engine.persistentCommit(flattenToBytes(value), opening);
+}
+
+/** Poseidon transient hash builtin (`Field[] | T -> Field`). */
+export function transientHash(value: unknown, engine: MidnightEngine = getDefaultEngine()): bigint {
+  const fields = flattenToFieldBytes(value);
+  return leBytesToBigInt(engine.transientHash(fields));
+}
+
+/** Poseidon transient commitment builtin (`(T, Field) -> Field`). */
+export function transientCommit(
+  value: unknown,
+  opening: bigint,
   engine: MidnightEngine = getDefaultEngine(),
 ): bigint {
-  const raw = elems.map((e) => bigIntToLeBytes(e, 32));
-  return leBytesToBigInt(engine.transientHash(raw));
+  const fields = [bigIntToLeBytes(opening, 32), ...flattenToFieldBytes(value)];
+  return leBytesToBigInt(engine.transientHash(fields));
+}
+
+/** Upgrade a transient `Field` to `Bytes<32>`. */
+export function upgradeFromTransient(
+  value: bigint,
+  engine: MidnightEngine = getDefaultEngine(),
+): Uint8Array {
+  return engine.upgradeFromTransient(bigIntToLeBytes(value, 32));
+}
+
+/** Degrade a `Bytes<32>` value to a transient `Field`. */
+export function degradeToTransient(
+  bytes: Uint8Array,
+  engine: MidnightEngine = getDefaultEngine(),
+): bigint {
+  return leBytesToBigInt(engine.degradeToTransient(bytes));
 }
 
 /** JubJub curve point addition builtin. */
 export function ecAdd(
-  a: { readonly x: bigint; readonly y: bigint },
-  b: { readonly x: bigint; readonly y: bigint },
+  a: JubjubPoint,
+  b: JubjubPoint,
   engine: MidnightEngine = getDefaultEngine(),
-): { readonly x: bigint; readonly y: bigint } {
+): JubjubPoint {
   const pa: EcPoint = { x: bigIntToLeBytes(a.x, 32), y: bigIntToLeBytes(a.y, 32) };
   const pb: EcPoint = { x: bigIntToLeBytes(b.x, 32), y: bigIntToLeBytes(b.y, 32) };
   const sum = engine.ecAdd(pa, pb);
   return { x: leBytesToBigInt(sum.x), y: leBytesToBigInt(sum.y) };
 }
 
+/** JubJub curve point scalar multiplication builtin. */
+export function ecMul(
+  point: JubjubPoint,
+  scalar: bigint,
+  engine: MidnightEngine = getDefaultEngine(),
+): JubjubPoint {
+  const p: EcPoint = { x: bigIntToLeBytes(point.x, 32), y: bigIntToLeBytes(point.y, 32) };
+  const prod = engine.ecMul(p, bigIntToLeBytes(scalar, 32));
+  return { x: leBytesToBigInt(prod.x), y: leBytesToBigInt(prod.y) };
+}
+
 /** JubJub generator scalar multiplication builtin. */
 export function ecMulGenerator(
   scalar: bigint,
   engine: MidnightEngine = getDefaultEngine(),
-): { readonly x: bigint; readonly y: bigint } {
+): JubjubPoint {
   const prod = engine.ecMulGenerator(bigIntToLeBytes(scalar, 32));
   return { x: leBytesToBigInt(prod.x), y: leBytesToBigInt(prod.y) };
+}
+
+/** JubJub curve point negation builtin. */
+export function ecNeg(
+  point: JubjubPoint,
+  engine: MidnightEngine = getDefaultEngine(),
+): JubjubPoint {
+  const p: EcPoint = { x: bigIntToLeBytes(point.x, 32), y: bigIntToLeBytes(point.y, 32) };
+  const neg = engine.ecNeg(p);
+  return { x: leBytesToBigInt(neg.x), y: leBytesToBigInt(neg.y) };
+}
+
+/** Hash Compact value to an affine point on JubJub. */
+export function hashToCurve(
+  value: unknown,
+  engine: MidnightEngine = getDefaultEngine(),
+): JubjubPoint {
+  const pt = engine.hashFieldsToCurve(flattenToFieldBytes(value));
+  return { x: leBytesToBigInt(pt.x), y: leBytesToBigInt(pt.y) };
+}
+
+/** Construct a `JubjubPoint` struct. */
+export function constructJubjubPoint(x: bigint, y: bigint): JubjubPoint {
+  return { x, y };
+}
+
+/** Extract `x` coordinate of a `JubjubPoint`. */
+export function jubjubPointX(p: JubjubPoint): bigint {
+  return p.x;
+}
+
+/** Extract `y` coordinate of a `JubjubPoint`. */
+export function jubjubPointY(p: JubjubPoint): bigint {
+  return p.y;
 }

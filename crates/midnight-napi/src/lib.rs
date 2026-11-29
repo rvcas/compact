@@ -143,6 +143,58 @@ pub fn hash_to_field(data: Uint8Array) -> Uint8Array {
 }
 
 #[napi]
+pub fn persistent_hash(data: Uint8Array) -> Uint8Array {
+    Uint8Array::new(crypto::persistent_hash(data.as_ref()).to_vec())
+}
+
+#[napi]
+pub fn persistent_commit(data: Uint8Array, opening: Uint8Array) -> Result<Uint8Array> {
+    let open = to_32_bytes(opening.as_ref(), "persistent commit opening")?;
+    Ok(Uint8Array::new(
+        crypto::persistent_commit(data.as_ref(), open).to_vec(),
+    ))
+}
+
+#[napi]
+pub fn upgrade_from_transient(fr_bytes: Uint8Array) -> Result<Uint8Array> {
+    let f = crypto::fr_from_le_bytes(fr_bytes.as_ref()).map_err(to_napi_err)?;
+    Ok(Uint8Array::new(crypto::upgrade_from_transient(f).to_vec()))
+}
+
+#[napi]
+pub fn degrade_to_transient(bytes: Uint8Array) -> Result<Uint8Array> {
+    let raw = to_32_bytes(bytes.as_ref(), "persistent hash bytes")?;
+    let f = crypto::degrade_to_transient(raw);
+    Ok(Uint8Array::new(crypto::fr_to_le_bytes(f).to_vec()))
+}
+
+#[napi]
+pub fn ec_neg(px: Uint8Array, py: Uint8Array) -> Result<EcPointJs> {
+    let p = (
+        crypto::fr_from_le_bytes(px.as_ref()).map_err(to_napi_err)?,
+        crypto::fr_from_le_bytes(py.as_ref()).map_err(to_napi_err)?,
+    );
+    let (x, y) = crypto::ec_neg(p).map_err(to_napi_err)?;
+    Ok(EcPointJs {
+        x: Uint8Array::new(crypto::fr_to_le_bytes(x).to_vec()),
+        y: Uint8Array::new(crypto::fr_to_le_bytes(y).to_vec()),
+    })
+}
+
+#[napi]
+pub fn hash_fields_to_curve(elems: Vec<Uint8Array>) -> Result<EcPointJs> {
+    let frs = elems
+        .iter()
+        .map(|b| crypto::fr_from_le_bytes(b.as_ref()).map_err(to_napi_err))
+        .collect::<Result<Vec<_>>>()?;
+    let (x, y) = crypto::hash_fields_to_curve(&frs);
+    Ok(EcPointJs {
+        x: Uint8Array::new(crypto::fr_to_le_bytes(x).to_vec()),
+        y: Uint8Array::new(crypto::fr_to_le_bytes(y).to_vec()),
+    })
+}
+
+#[napi]
 pub fn ec_add(ax: Uint8Array, ay: Uint8Array, bx: Uint8Array, by: Uint8Array) -> Result<EcPointJs> {
     let a = (
         crypto::fr_from_le_bytes(ax.as_ref()).map_err(to_napi_err)?,
@@ -366,6 +418,37 @@ pub fn verify_proof(
         .map(|b| crypto::fr_from_le_bytes(b.as_ref()).map_err(to_napi_err))
         .collect::<Result<Vec<_>>>()?;
     match prover::verify_proof(proof_bytes.as_ref(), vk_bytes.as_ref(), &pis) {
+        Ok(()) => Ok(true),
+        Err(MidnightError::Verification(_)) => Ok(false),
+        Err(other) => Err(to_napi_err(other)),
+    }
+}
+
+#[napi]
+pub fn generate_unsafe_test_params(k: u32) -> Result<Uint8Array> {
+    let k_u8 = u8::try_from(k)
+        .map_err(|_| Error::new(Status::InvalidArg, format!("k out of range: {k}")))?;
+    let bytes = prover::generate_unsafe_test_params(k_u8).map_err(to_napi_err)?;
+    Ok(Uint8Array::new(bytes))
+}
+
+#[napi]
+pub fn verify_proof_with_params(
+    proof_bytes: Uint8Array,
+    vk_bytes: Uint8Array,
+    public_inputs: Vec<Uint8Array>,
+    params_bytes: Uint8Array,
+) -> Result<bool> {
+    let pis = public_inputs
+        .iter()
+        .map(|b| crypto::fr_from_le_bytes(b.as_ref()).map_err(to_napi_err))
+        .collect::<Result<Vec<_>>>()?;
+    match prover::verify_proof_with_params(
+        proof_bytes.as_ref(),
+        vk_bytes.as_ref(),
+        &pis,
+        params_bytes.as_ref(),
+    ) {
         Ok(()) => Ok(true),
         Err(MidnightError::Verification(_)) => Ok(false),
         Err(other) => Err(to_napi_err(other)),

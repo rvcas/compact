@@ -83,7 +83,7 @@ circuit commitment_from_coin_info(coin: coin_info, pk: zk_public_key): commitmen
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 type Nonce = {
 	bytes: Uint8Array;
 };
@@ -300,7 +300,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 function _derive_nullifier(coin, sk) {
 	return { bytes: __compactRuntime.persistentHash([
 		new Uint8Array([
@@ -469,7 +469,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 type Nonce = {
 	bytes: Uint8Array;
 };

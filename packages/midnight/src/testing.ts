@@ -16,8 +16,8 @@
 /**
  * `@rvcas/midnight/testing` — Zero-network, zero-Docker in-memory Compact contract simulator.
  *
- * Executes compiled Compact circuits against the real Impact VM and can optionally check
- * witnesses or generate/verify real Halo2 proofs in-process.
+ * Executes compiled Compact circuits (including constructors, witnesses, and all ledger ADTs)
+ * and can check witnesses or generate & verify real Halo2 proofs in-process.
  */
 
 import {
@@ -35,7 +35,7 @@ import { getDefaultEngine, type GasSummary, type MidnightEngine } from "./engine
 export interface CompiledContract<PS, W, C extends Record<string, (...args: never[]) => unknown>> {
   readonly witnesses: W;
   readonly impureCircuits: C;
-  initialState(context: ConstructorContext<PS>): ConstructorResult<PS>;
+  initialState(context: ConstructorContext<PS>, ...args: any[]): ConstructorResult<PS>;
 }
 
 /** Result of executing an impure circuit inside `ContractSimulator`. */
@@ -60,6 +60,7 @@ export interface ContractSimulator<
   readonly contractAddress: Uint8Array;
   getState(): StateValue;
   getPrivateState(): PS;
+  setPrivateState(next: PS): void;
   getLedger(): L;
   call<K extends keyof C & string>(
     circuitId: K,
@@ -81,19 +82,26 @@ export function createContractSimulator<
   contract: CompiledContract<PS, W, C>;
   ledger: (state: StateValue) => L;
   initialPrivateState: PS;
+  constructorArgs?: readonly unknown[];
   initialState?: StateValue;
   contractAddress?: Uint8Array;
+  coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
 }): ContractSimulator<PS, L, C> {
   const engine = options.engine ?? getDefaultEngine();
   const contractAddress = options.contractAddress ?? new Uint8Array(32);
+  const coinPublicKey = options.coinPublicKey ?? new Uint8Array(32);
 
-  const init = options.contract.initialState({
-    initialPrivateState: options.initialPrivateState,
-    initialState: options.initialState,
-    contractAddress,
-    engine,
-  });
+  const init = options.contract.initialState(
+    {
+      initialPrivateState: options.initialPrivateState,
+      initialState: options.initialState,
+      contractAddress,
+      coinPublicKey,
+      engine,
+    },
+    ...(options.constructorArgs ?? []),
+  );
 
   let currentState = init.currentContractState;
   let currentPrivateState = init.currentPrivateState;
@@ -107,6 +115,10 @@ export function createContractSimulator<
 
     getPrivateState(): PS {
       return currentPrivateState;
+    },
+
+    setPrivateState(next: PS): void {
+      currentPrivateState = next;
     },
 
     getLedger(): L {
@@ -125,6 +137,7 @@ export function createContractSimulator<
         privateState: currentPrivateState,
         state: currentState,
         contractAddress,
+        coinPublicKey,
         engine,
       });
       const out = fn(ctx, ...args);

@@ -108,6 +108,53 @@ pub fn hash_to_field(data: &[u8]) -> Uint8Array {
     Uint8Array::from(&crypto::fr_to_le_bytes(h)[..])
 }
 
+#[wasm_bindgen(js_name = "persistentHash")]
+pub fn persistent_hash(data: &[u8]) -> Uint8Array {
+    Uint8Array::from(&crypto::persistent_hash(data)[..])
+}
+
+#[wasm_bindgen(js_name = "persistentCommit")]
+pub fn persistent_commit(data: &[u8], opening: &[u8]) -> Result<Uint8Array, JsError> {
+    let open = to_32_bytes(opening, "persistent commit opening")?;
+    Ok(Uint8Array::from(&crypto::persistent_commit(data, open)[..]))
+}
+
+#[wasm_bindgen(js_name = "upgradeFromTransient")]
+pub fn upgrade_from_transient(fr_bytes: &[u8]) -> Result<Uint8Array, JsError> {
+    let f = crypto::fr_from_le_bytes(fr_bytes).map_err(to_js_err)?;
+    Ok(Uint8Array::from(&crypto::upgrade_from_transient(f)[..]))
+}
+
+#[wasm_bindgen(js_name = "degradeToTransient")]
+pub fn degrade_to_transient(bytes: &[u8]) -> Result<Uint8Array, JsError> {
+    let raw = to_32_bytes(bytes, "persistent hash bytes")?;
+    let f = crypto::degrade_to_transient(raw);
+    Ok(Uint8Array::from(&crypto::fr_to_le_bytes(f)[..]))
+}
+
+#[wasm_bindgen(js_name = "ecNeg")]
+pub fn ec_neg(px: &[u8], py: &[u8]) -> Result<JsValue, JsError> {
+    let p = (
+        crypto::fr_from_le_bytes(px).map_err(to_js_err)?,
+        crypto::fr_from_le_bytes(py).map_err(to_js_err)?,
+    );
+    let (x, y) = crypto::ec_neg(p).map_err(to_js_err)?;
+    make_ec_point(crypto::fr_to_le_bytes(x), crypto::fr_to_le_bytes(y))
+}
+
+#[wasm_bindgen(js_name = "hashFieldsToCurve")]
+pub fn hash_fields_to_curve(elems: Array) -> Result<JsValue, JsError> {
+    let mut frs = Vec::with_capacity(elems.length() as usize);
+    for val in elems.iter() {
+        let arr: Uint8Array = val
+            .dyn_into()
+            .map_err(|_| JsError::new("expected Uint8Array element in hashFieldsToCurve"))?;
+        frs.push(crypto::fr_from_le_bytes(&arr.to_vec()).map_err(to_js_err)?);
+    }
+    let (x, y) = crypto::hash_fields_to_curve(&frs);
+    make_ec_point(crypto::fr_to_le_bytes(x), crypto::fr_to_le_bytes(y))
+}
+
 #[wasm_bindgen(js_name = "ecAdd")]
 pub fn ec_add(ax: &[u8], ay: &[u8], bx: &[u8], by: &[u8]) -> Result<JsValue, JsError> {
     let a = (
@@ -352,6 +399,34 @@ pub fn verify_proof(
         pis.push(crypto::fr_from_le_bytes(&arr.to_vec()).map_err(to_js_err)?);
     }
     match prover::verify_proof(proof_bytes, vk_bytes, &pis) {
+        Ok(()) => Ok(true),
+        Err(MidnightError::Verification(_)) => Ok(false),
+        Err(other) => Err(to_js_err(other)),
+    }
+}
+
+#[wasm_bindgen(js_name = "generateUnsafeTestParams")]
+pub fn generate_unsafe_test_params(k: u32) -> Result<Uint8Array, JsError> {
+    let k_u8 = u8::try_from(k).map_err(|_| JsError::new(&format!("k out of range: {k}")))?;
+    let bytes = prover::generate_unsafe_test_params(k_u8).map_err(to_js_err)?;
+    Ok(Uint8Array::from(&bytes[..]))
+}
+
+#[wasm_bindgen(js_name = "verifyProofWithParams")]
+pub fn verify_proof_with_params(
+    proof_bytes: &[u8],
+    vk_bytes: &[u8],
+    public_inputs: Array,
+    params_bytes: &[u8],
+) -> Result<bool, JsError> {
+    let mut pis = Vec::with_capacity(public_inputs.length() as usize);
+    for val in public_inputs.iter() {
+        let arr: Uint8Array = val
+            .dyn_into()
+            .map_err(|_| JsError::new("expected Uint8Array element in publicInputs"))?;
+        pis.push(crypto::fr_from_le_bytes(&arr.to_vec()).map_err(to_js_err)?);
+    }
+    match prover::verify_proof_with_params(proof_bytes, vk_bytes, &pis, params_bytes) {
         Ok(()) => Ok(true),
         Err(MidnightError::Verification(_)) => Ok(false),
         Err(other) => Err(to_js_err(other)),

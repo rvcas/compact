@@ -58,7 +58,7 @@ export circuit inspect_caller(): Maybe<PublicAddress> {
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Maybe<T> = {
 	is_some: boolean;
 	value: T;
@@ -446,7 +446,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 function _blockTimeGte(context, time) {
 	return !_blockTimeLt(context, time);
 }
@@ -777,7 +777,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Maybe<T> = {
 	is_some: boolean;
 	value: T;

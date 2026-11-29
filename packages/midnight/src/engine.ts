@@ -67,9 +67,15 @@ export interface CompiledKeys {
 export interface MidnightEngine {
   transientHash(elems: Uint8Array[]): Uint8Array;
   hashToField(data: Uint8Array): Uint8Array;
+  persistentHash(data: Uint8Array): Uint8Array;
+  persistentCommit(data: Uint8Array, opening: Uint8Array): Uint8Array;
+  upgradeFromTransient(frBytes: Uint8Array): Uint8Array;
+  degradeToTransient(bytes: Uint8Array): Uint8Array;
   ecAdd(a: EcPoint, b: EcPoint): EcPoint;
   ecMul(point: EcPoint, scalar: Uint8Array): EcPoint;
   ecMulGenerator(scalar: Uint8Array): EcPoint;
+  ecNeg(point: EcPoint): EcPoint;
+  hashFieldsToCurve(elems: Uint8Array[]): EcPoint;
   sampleCommCommRand(): Uint8Array;
   sampleSigningKey(): Uint8Array;
   signatureVerifyingKey(signingKey: Uint8Array): Uint8Array;
@@ -87,6 +93,13 @@ export interface MidnightEngine {
   buildContractProofPreimageBytes(input: BuildPreimageInput): Uint8Array;
   checkPreimage(preimageBytes: Uint8Array, irBytes: Uint8Array): Array<number | null>;
   verifyProof(proofBytes: Uint8Array, vkBytes: Uint8Array, publicInputs: Uint8Array[]): boolean;
+  generateUnsafeTestParams(k: number): Uint8Array;
+  verifyProofWithParams(
+    proofBytes: Uint8Array,
+    vkBytes: Uint8Array,
+    publicInputs: Uint8Array[],
+    paramsBytes: Uint8Array,
+  ): boolean;
 }
 
 let activeEngine: MidnightEngine | null = null;

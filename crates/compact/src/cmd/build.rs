@@ -34,6 +34,10 @@ pub struct BuildArgs {
     /// Maximum number of circuits to keygen concurrently (also reads COMPACT_JOBS)
     #[arg(short = 'j', long)]
     pub jobs: Option<usize>,
+
+    /// Runtime module specifier imported by generated contract JS/TS (defaults to `@rvcas/midnight/compact`)
+    #[arg(long)]
+    pub runtime: Option<String>,
 }
 
 impl BuildArgs {
@@ -65,6 +69,7 @@ pub fn build(args: BuildArgs) -> miette::Result<()> {
         target: args.target,
         skip_zk: args.skip_zk,
         jobs,
+        runtime: args.runtime,
     })?;
 
     Ok(())

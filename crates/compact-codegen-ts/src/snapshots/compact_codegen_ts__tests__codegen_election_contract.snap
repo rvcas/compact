@@ -120,7 +120,7 @@ circuit commit_with_sk(ballot: Bytes<32>, sk: Bytes<32>): Bytes<32> {
 }
 ===
 === index.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 type Maybe<T> = {
 	is_some: boolean;
 	value: T;
@@ -576,7 +576,7 @@ export class Contract<
 }
 
 === index.js ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 var PublicState = /* @__PURE__ */ function(PublicState) {
 	PublicState[PublicState["setup"] = 0] = "setup";
 	PublicState[PublicState["commit"] = 1] = "commit";
@@ -1003,7 +1003,7 @@ export class Contract {
 }
 
 === index.d.ts ===
-import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";
+import * as __compactRuntime from "@rvcas/midnight/compact";
 type Maybe<T> = {
 	is_some: boolean;
 	value: T;

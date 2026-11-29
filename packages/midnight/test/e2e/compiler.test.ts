@@ -15,67 +15,98 @@
 
 import { describe, expect, test } from "vite-plus/test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import type { ZKConfigProvider } from "../../src/providers.js";
 import { createFsZkConfigProvider, createNativeProver, nativeEngine } from "../../src/node.js";
 import { createWasmProver, wasmEngine } from "../../src/wasm.js";
 import { createContractSimulator } from "../../src/testing.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(TEST_DIR, "../../../..");
+const COMPACT_BIN = join(REPO_ROOT, "target/debug/compact");
+
+const RUNTIME_TARGETS = [
+  {
+    label: "node",
+    bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-node.mjs")).href,
+    engine: nativeEngine,
+    makeProver: (zk: ZKConfigProvider) => createNativeProver(zk),
+  },
+  {
+    label: "wasm",
+    bundleUrl: pathToFileURL(resolve(TEST_DIR, "../../dist/compact-wasm.mjs")).href,
+    engine: wasmEngine,
+    makeProver: (zk: ZKConfigProvider) => createWasmProver(zk),
+  },
+] as const;
+
+function compileContract(sourceRelPath: string, outDir: string, runtimeSpecifier: string): void {
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, "package.json"), JSON.stringify({ type: "module" }));
+  execFileSync(
+    COMPACT_BIN,
+    ["build", join(REPO_ROOT, sourceRelPath), outDir, "--skip-zk", "--runtime", runtimeSpecifier],
+    { stdio: "pipe" },
+  );
+}
 
 describe("compiler <-> @rvcas/midnight e2e", () => {
-  test("compiles examples/counter.compact and runs generated JS + ZKIR check on both packed Node (napi-rs) and WASM entries with zero setup", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "midnight-sdk-e2e-"));
+  test("compact build defaults to @rvcas/midnight/compact and supports opting into a custom --runtime", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "midnight-sdk-runtime-flag-"));
     try {
-      const compactBin = join(REPO_ROOT, "target/debug/compact");
-      const counterSrc = join(REPO_ROOT, "examples/counter.compact");
-      execFileSync(compactBin, ["build", counterSrc, tmp, "--skip-zk"], {
-        stdio: "pipe",
-      });
+      const defaultOut = join(tmp, "default");
+      mkdirSync(defaultOut, { recursive: true });
+      execFileSync(
+        COMPACT_BIN,
+        ["build", join(REPO_ROOT, "examples/counter.compact"), defaultOut, "--skip-zk"],
+        { stdio: "pipe" },
+      );
+      expect(readFileSync(join(defaultOut, "contract/index.js"), "utf8")).toContain(
+        'import * as __compactRuntime from "@rvcas/midnight/compact";',
+      );
+      expect(readFileSync(join(defaultOut, "contract/index.d.ts"), "utf8")).toContain(
+        'import * as __compactRuntime from "@rvcas/midnight/compact";',
+      );
 
-      const generatedJsPath = join(tmp, "contract/index.js");
-      const rawJs = readFileSync(generatedJsPath, "utf8");
-      const zkConfig = createFsZkConfigProvider(tmp);
-      const irBytes = await zkConfig.getIr("increment");
+      const customOut = join(tmp, "custom");
+      compileContract("examples/counter.compact", customOut, "@midnight-ntwrk/compact-runtime");
+      expect(readFileSync(join(customOut, "contract/index.js"), "utf8")).toContain(
+        'import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";',
+      );
+      expect(readFileSync(join(customOut, "contract/index.d.ts"), "utf8")).toContain(
+        'import * as __compactRuntime from "@midnight-ntwrk/compact-runtime";',
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 
-      const entries = [
-        {
-          label: "node",
-          bundlePath: resolve(TEST_DIR, "../../dist/compact-node.mjs"),
-          engine: nativeEngine,
-          prover: createNativeProver(zkConfig),
-        },
-        {
-          label: "wasm",
-          bundlePath: resolve(TEST_DIR, "../../dist/compact-wasm.mjs"),
-          engine: wasmEngine,
-          prover: createWasmProver(zkConfig),
-        },
-      ];
+  test("compiles examples/counter.compact and runs Impact VM + offline Halo2 keygen, prove, and cross-engine verify on both Node (napi-rs) and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-counter-"));
+    try {
+      // Compile once per target with `--runtime` pointing straight at the packed bundle
+      // (zero string rewriting, zero manual engine setup).
+      let cachedParamsK: number | undefined;
+      let cachedParamsBytes: Uint8Array | undefined;
 
-      for (const entry of entries) {
-        const runnablePath = join(tmp, `contract/index.${entry.label}.mjs`);
-        writeFileSync(
-          runnablePath,
-          rawJs.replace("@midnight-ntwrk/compact-runtime", pathToFileURL(entry.bundlePath).href),
-        );
+      for (const target of RUNTIME_TARGETS) {
+        const outDir = join(tmpRoot, target.label);
+        compileContract("examples/counter.compact", outDir, target.bundleUrl);
 
-        const mod = (await import(pathToFileURL(runnablePath).href)) as {
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
           Contract: new (witnesses: Record<string, never>) => any;
           ledger: (state: any) => { readonly round: bigint };
         };
 
-        // Notice: zero `useNativeEngine()` or manual WASM init — conditional export entries
-        // auto-bind the appropriate engine out of the box!
         const sim = createContractSimulator({
           contract: new mod.Contract({}),
           ledger: mod.ledger,
           initialPrivateState: {},
-          engine: entry.engine,
+          engine: target.engine,
         });
 
         expect(sim.getLedger().round).toBe(0n);
@@ -88,12 +119,262 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         const step2 = sim.call("increment");
         expect(step2.ledger.round).toBe(2n);
 
-        expect(entry.engine.irK(irBytes)).toBeGreaterThanOrEqual(1);
-        const skips = await entry.prover.check(step1.preimageBytes, "increment");
+        // Load compiled `.bzkir` and generate deterministic offline test KZG SRS once.
+        const fsZk = createFsZkConfigProvider(outDir);
+        const irBytes = await fsZk.getIr("increment");
+        const k = target.engine.irK(irBytes);
+        expect(k).toBeGreaterThanOrEqual(1);
+
+        if (cachedParamsK !== k || !cachedParamsBytes) {
+          cachedParamsBytes = nativeEngine.generateUnsafeTestParams(k);
+          cachedParamsK = k;
+        }
+
+        // Keygen + witness check + real Halo2 proof generation in-process!
+        const keygenProver = target.makeProver(fsZk);
+        keygenProver.insertParams(k, cachedParamsBytes);
+        const skips = await keygenProver.check(step1.preimageBytes, "increment");
         expect(skips.every((s) => s === null)).toBe(true);
+
+        const compiled = await keygenProver.compileKeys(irBytes);
+        expect(compiled.proverKey.length).toBeGreaterThan(0);
+        expect(compiled.verifierKey.length).toBeGreaterThan(0);
+
+        const memZk: ZKConfigProvider = {
+          getProverKey: async () => compiled.proverKey,
+          getVerifierKey: async () => compiled.verifierKey,
+          getIr: async () => irBytes,
+          getZkConfig: async () => ({
+            proverKey: compiled.proverKey,
+            verifierKey: compiled.verifierKey,
+            ir: irBytes,
+          }),
+        };
+        const prover = target.makeProver(memZk);
+        prover.insertParams(k, cachedParamsBytes);
+
+        const proved = await prover.prove(step1.preimageBytes, "increment");
+        expect(proved.proofBytes.length).toBeGreaterThan(0);
+        expect(proved.publicInputs.length).toBeGreaterThan(0);
+
+        // Cross-verify the Halo2 proof on BOTH native (napi-rs) and browser (WASM)!
+        expect(
+          nativeEngine.verifyProofWithParams(
+            proved.proofBytes,
+            compiled.verifierKey,
+            proved.publicInputs,
+            cachedParamsBytes,
+          ),
+        ).toBe(true);
+        expect(
+          wasmEngine.verifyProofWithParams(
+            proved.proofBytes,
+            compiled.verifierKey,
+            proved.publicInputs,
+            cachedParamsBytes,
+          ),
+        ).toBe(true);
+
+        // Tampering with a public input must fail verification on both engines.
+        const tamperedInputs = proved.publicInputs.map((pi, idx) => {
+          const copy = new Uint8Array(pi);
+          if (idx === 0) copy[0] = (copy[0]! + 1) & 0xff;
+          return copy;
+        });
+        expect(
+          nativeEngine.verifyProofWithParams(
+            proved.proofBytes,
+            compiled.verifierKey,
+            tamperedInputs,
+            cachedParamsBytes,
+          ),
+        ).toBe(false);
+        expect(
+          wasmEngine.verifyProofWithParams(
+            proved.proofBytes,
+            compiled.verifierKey,
+            tamperedInputs,
+            cachedParamsBytes,
+          ),
+        ).toBe(false);
       }
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("compiles and executes examples/tiny.compact (constructor, witnesses, persistentHash, Cells, auth asserts) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-tiny-"));
+    try {
+      for (const target of RUNTIME_TARGETS) {
+        const outDir = join(tmpRoot, target.label);
+        compileContract("examples/tiny.compact", outDir, target.bundleUrl);
+
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+          Contract: new (witnesses: {
+            private$secret_key: (ctx: {
+              privateState: { secretKey: Uint8Array };
+            }) => [{ secretKey: Uint8Array }, Uint8Array];
+          }) => any;
+          ledger: (state: any) => { readonly value: bigint };
+          pureCircuits: { public_key(sk: Uint8Array): Uint8Array };
+        };
+
+        const aliceSk = new Uint8Array(32).fill(0xaa);
+        const bobSk = new Uint8Array(32).fill(0xbb);
+
+        const contract = new mod.Contract({
+          private$secret_key: ({ privateState }) => [privateState, privateState.secretKey],
+        });
+
+        const sim = createContractSimulator({
+          contract,
+          ledger: mod.ledger,
+          initialPrivateState: { secretKey: aliceSk },
+          constructorArgs: [42n],
+          engine: target.engine,
+        });
+
+        expect(sim.getLedger().value).toBe(42n);
+
+        // Pure circuit derives deterministic 32-byte public key via persistentHash.
+        const alicePk = mod.pureCircuits.public_key(aliceSk);
+        expect(alicePk.length).toBe(32);
+        expect(alicePk).not.toEqual(mod.pureCircuits.public_key(bobSk));
+
+        // get() returns Maybe.some(42n).
+        const got1 = sim.call("get");
+        expect(got1.result).toEqual({ is_some: true, value: 42n });
+
+        // Calling set() while already set fails the Compact assert.
+        expect(() => sim.call("set", 99n)).toThrow("set: attempted to overwrite recorded value");
+
+        // Bob cannot clear Alice's value.
+        sim.setPrivateState({ secretKey: bobSk });
+        expect(() => sim.call("clear")).toThrow(
+          "clear: attempted clear without proper authorization",
+        );
+
+        // Alice clears the value -> state becomes unset.
+        sim.setPrivateState({ secretKey: aliceSk });
+        sim.call("clear");
+        expect(sim.call("get").result).toEqual({ is_some: false, value: 0n });
+
+        // Now Bob can set a new value (99n) and becomes the new authority.
+        sim.setPrivateState({ secretKey: bobSk });
+        sim.call("set", 99n);
+        expect(sim.getLedger().value).toBe(99n);
+        expect(sim.call("get").result).toEqual({ is_some: true, value: 99n });
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("compiles and executes examples/adt_showcase.compact (nested Maps, Counters, Lists, Sets, resetToDefault) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-adt-"));
+    try {
+      for (const target of RUNTIME_TARGETS) {
+        const outDir = join(tmpRoot, target.label);
+        compileContract("examples/adt_showcase.compact", outDir, target.bundleUrl);
+
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+          Contract: new (witnesses: Record<string, never>) => any;
+          ledger: (state: any) => {
+            readonly balances: {
+              isEmpty(): boolean;
+              size(): bigint;
+              member(k: bigint): boolean;
+              lookup(k: bigint): bigint;
+            };
+            readonly nested: {
+              isEmpty(): boolean;
+              size(): bigint;
+              member(k: boolean): boolean;
+              lookup(k: boolean): {
+                isEmpty(): boolean;
+                size(): bigint;
+                member(k: bigint): boolean;
+                lookup(k: bigint): bigint;
+              };
+            };
+            readonly queue: {
+              isEmpty(): boolean;
+              length(): bigint;
+              head(): { is_some: boolean; value: bigint };
+            };
+            readonly queues_by_key: {
+              isEmpty(): boolean;
+              size(): bigint;
+              member(k: bigint): boolean;
+              lookup(k: bigint): {
+                isEmpty(): boolean;
+                length(): bigint;
+                head(): { is_some: boolean; value: bigint };
+              };
+            };
+            readonly members: {
+              isEmpty(): boolean;
+              size(): bigint;
+              member(e: bigint): boolean;
+            };
+          };
+          pureCircuits: { check_bounds(a: bigint, b: bigint, limit: bigint): boolean };
+        };
+
+        expect(mod.pureCircuits.check_bounds(3n, 5n, 20n)).toBe(true);
+        expect(mod.pureCircuits.check_bounds(3n, 5n, 10n)).toBe(false);
+
+        const sim = createContractSimulator({
+          contract: new mod.Contract({}),
+          ledger: mod.ledger,
+          initialPrivateState: {},
+          engine: target.engine,
+        });
+
+        // Nested Map<Boolean, Map<Field, Counter>> with increment(2 * 3) = 6n
+        sim.call("init_nested");
+        const l1 = sim.getLedger();
+        expect(l1.nested.size()).toBe(2n);
+        expect(l1.nested.lookup(true).lookup(1n)).toBe(0n);
+        expect(l1.nested.lookup(false).lookup(2n)).toBe(6n);
+
+        // Vector<3, Field> -> List<Field> pushFront
+        const batch = sim.call("enqueue_batch", [10n, 20n, 30n]);
+        expect(batch.result).toBe(3n);
+        expect(batch.ledger.queue.length()).toBe(3n);
+        expect(batch.ledger.queue.head()).toEqual({ is_some: true, value: 30n });
+
+        // Range loop seeding Map<Field, Counter> and Set<Field>
+        sim.call("seed_range");
+        const l2 = sim.getLedger();
+        expect(l2.balances.size()).toBe(4n);
+        expect(l2.balances.lookup(3n)).toBe(0n);
+        expect(l2.members.size()).toBe(4n);
+        expect(l2.members.member(2n)).toBe(true);
+        expect(l2.members.member(99n)).toBe(false);
+
+        // Map<Field, List<Field>> via insertDefault + pushFront + popFront on global queue
+        const managed = sim.call("manage_queue", 7n, 777n);
+        expect(managed.result).toEqual({ is_some: true, value: 777n });
+        expect(managed.ledger.queues_by_key.member(7n)).toBe(true);
+        expect(managed.ledger.queues_by_key.lookup(7n).head()).toEqual({
+          is_some: true,
+          value: 777n,
+        });
+        expect(managed.ledger.queue.length()).toBe(2n);
+
+        // resetToDefault clears every ADT back to empty
+        sim.call("reset_all");
+        const l3 = sim.getLedger();
+        expect(l3.balances.isEmpty()).toBe(true);
+        expect(l3.nested.isEmpty()).toBe(true);
+        expect(l3.queue.isEmpty()).toBe(true);
+        expect(l3.queues_by_key.isEmpty()).toBe(true);
+        expect(l3.members.isEmpty()).toBe(true);
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

@@ -62,9 +62,21 @@ pub struct GeneratedTs {
     pub source_map: String,
 }
 
+/// Default runtime module specifier imported by generated TypeScript/JavaScript contracts.
+pub const DEFAULT_RUNTIME_MODULE: &str = "@rvcas/midnight/compact";
+
 pub fn generate_ts(input: &TsCodegenInput<'_>) -> Result<GeneratedTs, TsCodegenError> {
+    generate_ts_with_runtime(input, DEFAULT_RUNTIME_MODULE)
+}
+
+/// Generate TypeScript, JavaScript ESM, `.d.ts`, and source map importing `runtime_module`
+/// (defaults to `"@rvcas/midnight/compact"`; pass `"@midnight-ntwrk/compact-runtime"` to opt into the legacy runtime).
+pub fn generate_ts_with_runtime(
+    input: &TsCodegenInput<'_>,
+    runtime_module: &str,
+) -> Result<GeneratedTs, TsCodegenError> {
     let allocator = Allocator::default();
-    let emitter = TsEmitter::new(&allocator, input);
+    let emitter = TsEmitter::new(&allocator, input, runtime_module);
     let mut ts_program = emitter.build_program();
 
     // 1. Emit TypeScript source directly from the typed oxc AST.
@@ -120,6 +132,7 @@ pub fn generate_ts(input: &TsCodegenInput<'_>) -> Result<GeneratedTs, TsCodegenE
 struct TsEmitter<'a, 'b> {
     builder: AstBuilder<'a>,
     input: &'b TsCodegenInput<'b>,
+    runtime_module: &'b str,
 }
 
 impl<'a> GetAstBuilder<'a> for TsEmitter<'a, '_> {
@@ -137,10 +150,15 @@ impl<'a> GetAllocator<'a> for TsEmitter<'a, '_> {
 }
 
 impl<'a, 'b> TsEmitter<'a, 'b> {
-    fn new(allocator: &'a Allocator, input: &'b TsCodegenInput<'b>) -> Self {
+    fn new(
+        allocator: &'a Allocator,
+        input: &'b TsCodegenInput<'b>,
+        runtime_module: &'b str,
+    ) -> Self {
         Self {
             builder: AstBuilder::new(allocator),
             input,
+            runtime_module,
         }
     }
 
@@ -637,7 +655,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
     fn build_program(&self) -> Program<'a> {
         let mut body = ArenaVec::new_in(self);
 
-        // import * as __compactRuntime from '@midnight-ntwrk/compact-runtime';
+        // import * as __compactRuntime from '<runtime_module>';
         body.push(self.build_runtime_import());
 
         // Emit standard library types such as `export type Maybe<T> = { is_some: boolean; value: T };`
@@ -735,12 +753,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         Statement::new_import_declaration(
             SPAN,
             Some(specifiers),
-            StringLiteral::new(
-                SPAN,
-                self.str_atom("@midnight-ntwrk/compact-runtime"),
-                None,
-                self,
-            ),
+            StringLiteral::new(SPAN, self.str_atom(self.runtime_module), None, self),
             None,
             None,
             ImportOrExportKind::Value,
