@@ -57,6 +57,12 @@ pub enum MidnightError {
     #[error("contract-call transaction requires at least one call")]
     NoContractCalls,
 
+    #[error(
+        "test params degree k={0} exceeds the supported maximum k={max}",
+        max = crate::prover::MAX_TEST_PARAMS_K
+    )]
+    TestParamsDegree(u8),
+
     #[error("async runtime error: {0}")]
     Runtime(#[from] std::io::Error),
 }

@@ -186,9 +186,6 @@ export const wasmEngine: MidnightEngine = {
   generateUnsafeTestParams(k: number): Uint8Array {
     return wasm.generateUnsafeTestParams(k);
   },
-  generateTestSrs(maxK: number): Uint8Array {
-    return wasm.generateTestSrs(maxK);
-  },
   downsizeTestSrs(srs: Uint8Array, k: number): Uint8Array {
     return wasm.downsizeTestSrs(srs, k);
   },
@@ -220,23 +217,19 @@ export const wasmEngine: MidnightEngine = {
   txHash(sealedTxBytes: Uint8Array): Uint8Array {
     return wasm.txHash(sealedTxBytes);
   },
-  createLocalLedger(networkId: string): LocalLedgerEngine {
-    const ledger = new wasm.LocalLedgerHandle(networkId);
+  createLocalLedger(
+    networkId: string,
+    verifyProofs: boolean,
+    testSrs?: Uint8Array,
+  ): LocalLedgerEngine {
+    const ledger = new wasm.LocalLedgerHandle(networkId, verifyProofs, testSrs);
     return {
       applyTx(
         sealedTxBytes: Uint8Array,
         nowSecs: bigint,
-        verifyProofs: boolean,
         enforceBalancing: boolean,
-        testSrs?: Uint8Array,
       ): LocalApplyResult {
-        return ledger.applyTx(
-          sealedTxBytes,
-          nowSecs,
-          verifyProofs,
-          enforceBalancing,
-          testSrs,
-        ) as LocalApplyResult;
+        return ledger.applyTx(sealedTxBytes, nowSecs, enforceBalancing) as LocalApplyResult;
       },
       contractStateBytes(contractAddress: Uint8Array): Uint8Array | null {
         return ledger.contractStateBytes(contractAddress) ?? null;

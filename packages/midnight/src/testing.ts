@@ -229,8 +229,8 @@ export async function createContractSimulator<
 }
 
 /**
- * Insecure throwaway SRS shared by a test's provers (`params`) and its LocalNetwork
- * (`verifyProofs`), so the ledger verifies proofs offline. Tests only.
+ * Insecure SRS shared by a test's provers (`params`) and its LocalNetwork (`verifyProofs`),
+ * so the ledger verifies proofs offline. Tests only.
  */
 export interface TestSrs {
   readonly maxK: number;
@@ -240,7 +240,7 @@ export interface TestSrs {
 
 /** Generate a fresh `TestSrs` for circuits up to `2^maxK` rows. */
 export function createTestSrs(maxK: number, engine: MidnightEngine = getDefaultEngine()): TestSrs {
-  const bytes = engine.generateTestSrs(maxK);
+  const bytes = engine.generateUnsafeTestParams(maxK);
   const byK = new Map<number, Uint8Array>();
   return {
     maxK,
@@ -287,9 +287,12 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
   const engine = options.engine ?? getDefaultEngine();
   const networkId = options.networkId ?? "undeployed";
   const verifyProofs = options.verifyProofs ?? false;
-  const testSrs = typeof verifyProofs === "object" ? verifyProofs.bytes : undefined;
   const enforceBalancing = options.enforceBalancing ?? false;
-  const ledger = engine.createLocalLedger(networkId);
+  const ledger = engine.createLocalLedger(
+    networkId,
+    verifyProofs === true,
+    typeof verifyProofs === "object" ? verifyProofs.bytes : undefined,
+  );
   const finalizedTxs = new Map<string, FinalizedTxData>();
 
   let nowSecs = options.startTimeSecs ?? BigInt(Math.floor(Date.now() / 1000));
@@ -314,13 +317,7 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
     },
 
     async submitTx(txBytes: Uint8Array): Promise<string> {
-      const res = ledger.applyTx(
-        txBytes,
-        nowSecs,
-        verifyProofs === true,
-        enforceBalancing,
-        testSrs,
-      );
+      const res = ledger.applyTx(txBytes, nowSecs, enforceBalancing);
       const txHash = bytesToHex(res.txHash);
       height += 1n;
       const blockHash = height.toString(16).padStart(64, "0");

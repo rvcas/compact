@@ -147,9 +147,6 @@ export const nativeEngine: MidnightEngine = {
   generateUnsafeTestParams(k: number): Uint8Array {
     return native.generateUnsafeTestParams(k);
   },
-  generateTestSrs(maxK: number): Uint8Array {
-    return native.generateTestSrs(maxK);
-  },
   downsizeTestSrs(srs: Uint8Array, k: number): Uint8Array {
     return native.downsizeTestSrs(srs, k);
   },
@@ -175,17 +172,19 @@ export const nativeEngine: MidnightEngine = {
   txHash(sealedTxBytes: Uint8Array): Uint8Array {
     return native.txHash(sealedTxBytes);
   },
-  createLocalLedger(networkId: string): LocalLedgerEngine {
-    const ledger = new native.LocalLedgerHandle(networkId);
+  createLocalLedger(
+    networkId: string,
+    verifyProofs: boolean,
+    testSrs?: Uint8Array,
+  ): LocalLedgerEngine {
+    const ledger = new native.LocalLedgerHandle(networkId, verifyProofs, testSrs);
     return {
       applyTx(
         sealedTxBytes: Uint8Array,
         nowSecs: bigint,
-        verifyProofs: boolean,
         enforceBalancing: boolean,
-        testSrs?: Uint8Array,
       ): LocalApplyResult {
-        const res = ledger.applyTx(sealedTxBytes, nowSecs, verifyProofs, enforceBalancing, testSrs);
+        const res = ledger.applyTx(sealedTxBytes, nowSecs, enforceBalancing);
         return {
           txHash: res.txHash,
           status: res.status as LocalApplyResult["status"],

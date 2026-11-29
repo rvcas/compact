@@ -395,20 +395,8 @@ pub fn build_contract_proof_preimage_bytes(
     comm_comm_rand: Option<Vec<u8>>,
     key_location: String,
 ) -> Result<Uint8Array, JsError> {
-    let empty_aligned = || AlignedValue {
-        value: Default::default(),
-        alignment: <()>::alignment(),
-    };
-    let arg_in: AlignedValue = match input_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| JsError::new(&format!("invalid inputJson: {e}")))?,
-        None => empty_aligned(),
-    };
-    let arg_out: AlignedValue = match output_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| JsError::new(&format!("invalid outputJson: {e}")))?,
-        None => empty_aligned(),
-    };
+    let arg_in = aligned_from_json(input_json, "inputJson")?;
+    let arg_out = aligned_from_json(output_json, "outputJson")?;
     let private_outputs: Vec<AlignedValue> = match private_transcript_outputs_json {
         Some(s) => serde_json::from_str(&s)
             .map_err(|e| JsError::new(&format!("invalid privateTranscriptOutputsJson: {e}")))?,
@@ -478,16 +466,7 @@ pub fn generate_unsafe_test_params(k: u32) -> Result<Uint8Array, JsError> {
     Ok(Uint8Array::from(&bytes[..]))
 }
 
-/// Test-only, insecure KZG SRS up to degree `maxK`.
-#[wasm_bindgen(js_name = "generateTestSrs")]
-pub fn generate_test_srs(max_k: u32) -> Result<Uint8Array, JsError> {
-    let max_k =
-        u8::try_from(max_k).map_err(|_| JsError::new(&format!("maxK out of range: {max_k}")))?;
-    let bytes = prover::generate_test_srs(max_k).map_err(to_js_err)?;
-    Ok(Uint8Array::from(&bytes[..]))
-}
-
-/// Test-only: params for degree `k` cut from a `generateTestSrs` SRS.
+/// Test-only: params for degree `k` cut from a `generateUnsafeTestParams` SRS.
 #[wasm_bindgen(js_name = "downsizeTestSrs")]
 pub fn downsize_test_srs(srs: &[u8], k: u32) -> Result<Uint8Array, JsError> {
     let k = u8::try_from(k).map_err(|_| JsError::new(&format!("k out of range: {k}")))?;
@@ -722,35 +701,39 @@ pub fn tx_hash(sealed_tx_bytes: &[u8]) -> Result<Uint8Array, JsError> {
 #[wasm_bindgen]
 pub struct LocalLedgerHandle {
     inner: LocalLedger,
+    proofs: ProofVerification,
 }
 
 #[wasm_bindgen]
 impl LocalLedgerHandle {
-    #[wasm_bindgen(constructor)]
-    pub fn new(network_id: String) -> Self {
-        Self {
-            inner: LocalLedger::new(network_id),
-        }
-    }
-
     /// With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored.
-    #[wasm_bindgen(js_name = "applyTx")]
-    pub fn apply_tx(
-        &self,
-        sealed_tx_bytes: &[u8],
-        now_secs: u64,
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        network_id: String,
         verify_proofs: bool,
-        enforce_balancing: bool,
         test_srs: Option<Vec<u8>>,
-    ) -> Result<JsValue, JsError> {
+    ) -> Result<LocalLedgerHandle, JsError> {
         let proofs = match test_srs {
             Some(srs) => ProofVerification::test_srs(&srs).map_err(to_js_err)?,
             None if verify_proofs => ProofVerification::MidnightParams,
             None => ProofVerification::Skip,
         };
+        Ok(Self {
+            inner: LocalLedger::new(network_id),
+            proofs,
+        })
+    }
+
+    #[wasm_bindgen(js_name = "applyTx")]
+    pub fn apply_tx(
+        &self,
+        sealed_tx_bytes: &[u8],
+        now_secs: u64,
+        enforce_balancing: bool,
+    ) -> Result<JsValue, JsError> {
         let res = self
             .inner
-            .apply_tx(sealed_tx_bytes, now_secs, &proofs, enforce_balancing)
+            .apply_tx(sealed_tx_bytes, now_secs, &self.proofs, enforce_balancing)
             .map_err(to_js_err)?;
         let obj = Object::new();
         set_prop(&obj, "txHash", &Uint8Array::from(&res.tx_hash[..]).into())?;

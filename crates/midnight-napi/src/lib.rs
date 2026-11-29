@@ -385,20 +385,8 @@ pub fn json_ir_to_binary(json: String) -> Result<Uint8Array> {
 
 #[napi]
 pub fn build_contract_proof_preimage_bytes(input: BuildPreimageInputJs) -> Result<Uint8Array> {
-    let empty_aligned = || AlignedValue {
-        value: Default::default(),
-        alignment: <()>::alignment(),
-    };
-    let arg_in: AlignedValue = match input.input_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid inputJson: {e}")))?,
-        None => empty_aligned(),
-    };
-    let arg_out: AlignedValue = match input.output_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid outputJson: {e}")))?,
-        None => empty_aligned(),
-    };
+    let arg_in = aligned_from_json(input.input_json, "inputJson")?;
+    let arg_out = aligned_from_json(input.output_json, "outputJson")?;
     let private_outputs: Vec<AlignedValue> = match input.private_transcript_outputs_json {
         Some(s) => serde_json::from_str(&s).map_err(|e| {
             Error::new(
@@ -467,16 +455,7 @@ pub fn generate_unsafe_test_params(k: u32) -> Result<Uint8Array> {
     Ok(Uint8Array::new(bytes))
 }
 
-/// Test-only, insecure KZG SRS up to degree `maxK`.
-#[napi]
-pub fn generate_test_srs(max_k: u32) -> Result<Uint8Array> {
-    let max_k = u8::try_from(max_k)
-        .map_err(|_| Error::new(Status::InvalidArg, format!("maxK out of range: {max_k}")))?;
-    let bytes = prover::generate_test_srs(max_k).map_err(to_napi_err)?;
-    Ok(Uint8Array::new(bytes))
-}
-
-/// Test-only: params for degree `k` cut from a `generateTestSrs` SRS.
+/// Test-only: params for degree `k` cut from a `generateUnsafeTestParams` SRS.
 #[napi]
 pub fn downsize_test_srs(srs: Uint8Array, k: u32) -> Result<Uint8Array> {
     let k = u8::try_from(k)
@@ -852,26 +831,35 @@ pub fn tx_hash(sealed_tx_bytes: Uint8Array) -> Result<Uint8Array> {
 #[napi]
 pub struct LocalLedgerHandle {
     inner: LocalLedger,
+    proofs: ProofVerification,
 }
 
 #[napi]
 impl LocalLedgerHandle {
+    /// With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored.
     #[napi(constructor)]
-    pub fn new(network_id: String) -> Self {
-        Self {
+    pub fn new(
+        network_id: String,
+        verify_proofs: bool,
+        test_srs: Option<Uint8Array>,
+    ) -> Result<Self> {
+        let proofs = match test_srs {
+            Some(srs) => ProofVerification::test_srs(srs.as_ref()).map_err(to_napi_err)?,
+            None if verify_proofs => ProofVerification::MidnightParams,
+            None => ProofVerification::Skip,
+        };
+        Ok(Self {
             inner: LocalLedger::new(network_id),
-        }
+            proofs,
+        })
     }
 
-    /// With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored.
     #[napi]
     pub fn apply_tx(
         &self,
         sealed_tx_bytes: Uint8Array,
         now_secs: BigInt,
-        verify_proofs: bool,
         enforce_balancing: bool,
-        test_srs: Option<Uint8Array>,
     ) -> Result<LocalApplyResultJs> {
         let (_, now, lossless) = now_secs.get_u64();
         if !lossless {
@@ -880,14 +868,14 @@ impl LocalLedgerHandle {
                 "nowSecs must be a non-negative u64",
             ));
         }
-        let proofs = match test_srs {
-            Some(srs) => ProofVerification::test_srs(srs.as_ref()).map_err(to_napi_err)?,
-            None if verify_proofs => ProofVerification::MidnightParams,
-            None => ProofVerification::Skip,
-        };
         let res = self
             .inner
-            .apply_tx(sealed_tx_bytes.as_ref(), now, &proofs, enforce_balancing)
+            .apply_tx(
+                sealed_tx_bytes.as_ref(),
+                now,
+                &self.proofs,
+                enforce_balancing,
+            )
             .map_err(to_napi_err)?;
         Ok(LocalApplyResultJs {
             tx_hash: Uint8Array::new(res.tx_hash.to_vec()),

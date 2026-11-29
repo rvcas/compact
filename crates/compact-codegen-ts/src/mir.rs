@@ -146,17 +146,20 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         }
         let mut tmp_seq = 0usize;
 
-        let param_name = |p_idx: usize, p: &compact_circuit::CircuitParam| -> String {
-            hir_params
-                .get(p_idx)
-                .map_or(p.name.as_str(), |hp| hp.name.as_str())
-                .to_owned()
-        };
-        for (p_idx, p) in mir.params.iter().enumerate() {
-            let p_name = param_name(p_idx, p);
+        let param_names: Vec<&str> = mir
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                hir_params
+                    .get(i)
+                    .map_or(p.name.as_str(), |hp| hp.name.as_str())
+            })
+            .collect();
+        for (p, &p_name) in mir.params.iter().zip(&param_names) {
             let mut w_cursor = 0usize;
             let mut h_cursor = 0usize;
-            let base_expr = self.expr_ident(SPAN, &p_name);
+            let base_expr = self.expr_ident(SPAN, p_name);
             self.emit_unpack_type(
                 hir,
                 &p.ty,
@@ -184,10 +187,8 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         if mode == MirEmitMode::Impure {
             let input_ty = Type::Tuple(mir.params.iter().map(|p| p.ty.clone()).collect());
             let mut vals = ArenaVec::with_capacity_in(mir.params.len(), self);
-            for (p_idx, p) in mir.params.iter().enumerate() {
-                vals.push(ArrayExpressionElement::from(
-                    self.expr_ident(SPAN, &param_name(p_idx, p)),
-                ));
+            for &p_name in &param_names {
+                vals.push(ArrayExpressionElement::from(self.expr_ident(SPAN, p_name)));
             }
             stmts.push(self.emit_record_proof_data(
                 "recordCircuitInput",

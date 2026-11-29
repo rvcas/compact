@@ -111,14 +111,7 @@ export interface LocalApplyResult {
 
 /** In-memory Midnight v9 `LedgerState` handle exposed by `nativeEngine` / `wasmEngine`. */
 export interface LocalLedgerEngine {
-  /** With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored. */
-  applyTx(
-    sealedTxBytes: Uint8Array,
-    nowSecs: bigint,
-    verifyProofs: boolean,
-    enforceBalancing: boolean,
-    testSrs?: Uint8Array,
-  ): LocalApplyResult;
+  applyTx(sealedTxBytes: Uint8Array, nowSecs: bigint, enforceBalancing: boolean): LocalApplyResult;
   contractStateBytes(contractAddress: Uint8Array): Uint8Array | null;
 }
 
@@ -168,9 +161,7 @@ export interface MidnightEngine {
   checkPreimage(preimageBytes: Uint8Array, irBytes: Uint8Array): Array<number | null>;
   verifyProof(proofBytes: Uint8Array, vkBytes: Uint8Array, publicInputs: Uint8Array[]): boolean;
   generateUnsafeTestParams(k: number): Uint8Array;
-  /** Test-only, insecure KZG SRS up to degree `maxK`. */
-  generateTestSrs(maxK: number): Uint8Array;
-  /** Test-only: params for degree `k` cut from a `generateTestSrs` SRS. */
+  /** Test-only: params for degree `k` cut from a `generateUnsafeTestParams` SRS. */
   downsizeTestSrs(srs: Uint8Array, k: number): Uint8Array;
   verifyProofWithParams(
     proofBytes: Uint8Array,
@@ -187,7 +178,12 @@ export interface MidnightEngine {
   ): BuiltDeployTx;
   buildCallsTx(input: BuildCallsTxInput): Uint8Array;
   txHash(sealedTxBytes: Uint8Array): Uint8Array;
-  createLocalLedger(networkId: string): LocalLedgerEngine;
+  /** With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored. */
+  createLocalLedger(
+    networkId: string,
+    verifyProofs: boolean,
+    testSrs?: Uint8Array,
+  ): LocalLedgerEngine;
 }
 
 let activeEngine: MidnightEngine | null = null;

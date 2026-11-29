@@ -576,7 +576,7 @@ mod tests {
     use midnight_storage::arena::Sp;
 
     use super::*;
-    use crate::prover::{downsize_test_srs, generate_test_srs, generate_unsafe_test_params, ir_k};
+    use crate::prover::{MAX_TEST_PARAMS_K, downsize_test_srs, generate_unsafe_test_params, ir_k};
     use crate::vm::{
         GatherOp, query_gather, serialize_state_value, state_value_array, state_value_counter,
     };
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn downsize_test_srs_rejects_larger_k() {
-        let srs = generate_test_srs(3).unwrap();
+        let srs = generate_unsafe_test_params(3).unwrap();
         assert!(downsize_test_srs(&srs, 2).is_ok());
         assert_eq!(downsize_test_srs(&srs, 3).unwrap(), srs);
         assert!(matches!(
@@ -862,11 +862,23 @@ mod tests {
     }
 
     #[test]
+    fn generate_unsafe_test_params_rejects_oversized_k() {
+        assert!(matches!(
+            generate_unsafe_test_params(MAX_TEST_PARAMS_K + 1),
+            Err(MidnightError::TestParamsDegree(k)) if k == MAX_TEST_PARAMS_K + 1
+        ));
+        assert!(matches!(
+            generate_unsafe_test_params(u8::MAX),
+            Err(MidnightError::TestParamsDegree(_))
+        ));
+    }
+
+    #[test]
     fn apply_tx_verifies_contract_proofs_against_test_srs() {
         // Prove `increment` with params downsized from one test SRS of a larger degree.
         let bzkir = counter_increment_bzkir();
         let k = ir_k(&bzkir).unwrap();
-        let srs = generate_test_srs(k + 1).unwrap();
+        let srs = generate_unsafe_test_params(k + 1).unwrap();
         let prover = NativeProver::new();
         prover
             .insert_params(k, &downsize_test_srs(&srs, k).unwrap())
@@ -917,7 +929,7 @@ mod tests {
         };
 
         // A different test SRS (different tau) rejects the proof.
-        let other = ProofVerification::test_srs(&generate_test_srs(k).unwrap()).unwrap();
+        let other = ProofVerification::test_srs(&generate_unsafe_test_params(k).unwrap()).unwrap();
         assert_invalid_proof(&proven, &other);
 
         // A tampered proof is rejected by the right SRS.

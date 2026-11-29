@@ -177,9 +177,15 @@ pub fn verify_proof(
         .map_err(|e| MidnightError::Verification(e.to_string()))
 }
 
+/// Largest `k` Midnight publishes params for (`bls_midnight_2p25`).
+pub const MAX_TEST_PARAMS_K: u8 = 25;
+
 /// Generate an insecure random KZG SRS of degree `k` (`2^k` rows) serialized in `ParamsProver`
 /// raw format. Intended strictly for offline testing and local simulation.
 pub fn generate_unsafe_test_params(k: u8) -> Result<Vec<u8>, MidnightError> {
+    if k > MAX_TEST_PARAMS_K {
+        return Err(MidnightError::TestParamsDegree(k));
+    }
     let params = ParamsKZG::<Bls12>::unsafe_setup(u32::from(k), OsRng);
     let mut buf = Vec::new();
     params
@@ -188,12 +194,8 @@ pub fn generate_unsafe_test_params(k: u8) -> Result<Vec<u8>, MidnightError> {
     Ok(buf)
 }
 
-/// Test-only, insecure: one KZG SRS; params downsized from it share a single verifier.
-pub fn generate_test_srs(max_k: u8) -> Result<Vec<u8>, MidnightError> {
-    generate_unsafe_test_params(max_k)
-}
-
-/// Downsize a [`generate_test_srs`] SRS to degree `k`.
+/// Downsize [`generate_unsafe_test_params`] output to degree `k`; params downsized from one SRS
+/// share a single verifier.
 pub fn downsize_test_srs(srs_bytes: &[u8], k: u8) -> Result<Vec<u8>, MidnightError> {
     let mut params =
         ParamsKZG::<Bls12>::read_custom(&mut &srs_bytes[..], SerdeFormat::RawBytesUnchecked)
