@@ -200,12 +200,40 @@ export interface CompactType<A> {
   fromValue(value: Value): A;
 }
 
+/** Trim trailing zero bytes from a little-endian atom into FAB normal form. */
 function trimTrailingZeros(bytes: Uint8Array): Uint8Array {
   let end = bytes.length;
   while (end > 0 && bytes[end - 1] === 0) {
     end--;
   }
   return bytes.slice(0, end);
+}
+
+/** Normalize a byte atom into a JSON byte array (trailing zero bytes trimmed). */
+export function alignedAtom(bytes: Uint8Array): number[] {
+  return Array.from(trimTrailingZeros(bytes));
+}
+
+function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
+  let res = 1n;
+  let b = ((base % mod) + mod) % mod;
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) res = (res * b) % mod;
+    b = (b * b) % mod;
+    e >>= 1n;
+  }
+  return res;
+}
+
+/** Modular multiplicative inverse modulo `MAX_FIELD + 1n` (`a^(r - 2) mod r`). */
+export function fieldInv(a: bigint): bigint {
+  const mod = MAX_FIELD + 1n;
+  const x = ((a % mod) + mod) % mod;
+  if (x === 0n) {
+    throw new CompactError("division by zero");
+  }
+  return modPow(x, mod - 2n, mod);
 }
 
 /** Runtime codec for Compact `Field`. */
@@ -369,6 +397,171 @@ export const CompactTypeOpaqueUint8Array: CompactType<Uint8Array> = {
     return atom;
   },
 };
+
+/** Runtime codec for Compact `enum` types (1-byte variant index). */
+export const CompactTypeEnum: CompactType<number> = {
+  alignment(): Alignment {
+    return [{ tag: "atom", value: { tag: "bytes", length: 1 } }];
+  },
+  toValue(value: number): Value {
+    return [trimTrailingZeros(bigIntToLeBytes(BigInt(value), 1))];
+  },
+  fromValue(value: Value): number {
+    const atom = value.shift();
+    if (!atom) throw new CompactError("Expected Enum atom");
+    return Number(leBytesToBigInt(atom));
+  },
+};
+
+/** Runtime codec for Compact `ContractAddress` (`{ bytes: Uint8Array }`). */
+export const CompactTypeContract: CompactType<{ readonly bytes: Uint8Array }> = {
+  alignment(): Alignment {
+    return [{ tag: "atom", value: { tag: "bytes", length: 32 } }];
+  },
+  toValue(value: { readonly bytes: Uint8Array }): Value {
+    if (value.bytes.length !== 32) {
+      throw new CompactError(`Expected 32-byte contract address, got ${value.bytes.length}`);
+    }
+    return [new Uint8Array(value.bytes)];
+  },
+  fromValue(value: Value): { readonly bytes: Uint8Array } {
+    const atom = value.shift();
+    if (!atom) throw new CompactError("Expected Contract address atom");
+    const bytes = new Uint8Array(32);
+    bytes.set(atom.subarray(0, 32));
+    return { bytes };
+  },
+};
+
+/** Runtime codec for Compact `JubjubPoint` (`{ x: bigint, y: bigint }`). */
+export const CompactTypeJubjubPoint: CompactType<JubjubPoint> = {
+  alignment(): Alignment {
+    return [
+      { tag: "atom", value: { tag: "field" } },
+      { tag: "atom", value: { tag: "field" } },
+    ];
+  },
+  toValue(value: JubjubPoint): Value {
+    return [...CompactTypeField.toValue(value.x), ...CompactTypeField.toValue(value.y)];
+  },
+  fromValue(value: Value): JubjubPoint {
+    return {
+      x: CompactTypeField.fromValue(value),
+      y: CompactTypeField.fromValue(value),
+    };
+  },
+};
+
+/** Runtime codec for Compact foreign curve fields encoded as `(loBytes, hiBytes)` chunks. */
+export class CompactTypeSplitField implements CompactType<bigint> {
+  readonly loBytes: number;
+  readonly hiBytes: number;
+
+  constructor(loBytes: number, hiBytes: number) {
+    this.loBytes = loBytes;
+    this.hiBytes = hiBytes;
+  }
+
+  alignment(): Alignment {
+    return [
+      { tag: "atom", value: { tag: "bytes", length: this.loBytes } },
+      { tag: "atom", value: { tag: "bytes", length: this.hiBytes } },
+    ];
+  }
+
+  toValue(value: bigint): Value {
+    const loMask = (1n << BigInt(this.loBytes * 8)) - 1n;
+    const lo = value & loMask;
+    const hi = value >> BigInt(this.loBytes * 8);
+    return [
+      trimTrailingZeros(bigIntToLeBytes(lo, this.loBytes)),
+      trimTrailingZeros(bigIntToLeBytes(hi, this.hiBytes)),
+    ];
+  }
+
+  fromValue(value: Value): bigint {
+    const a0 = value.shift();
+    const a1 = value.shift();
+    if (!a0 || !a1) throw new CompactError("Expected split CurveField atoms");
+    return leBytesToBigInt(a0) + (leBytesToBigInt(a1) << BigInt(this.loBytes * 8));
+  }
+}
+
+/** Runtime codec for fixed-arity Compact tuples. */
+export class CompactTypeTuple<T extends unknown[]> implements CompactType<T> {
+  readonly elemTypes: ReadonlyArray<CompactType<unknown>>;
+
+  constructor(elemTypes: ReadonlyArray<CompactType<unknown>>) {
+    this.elemTypes = elemTypes;
+  }
+
+  alignment(): Alignment {
+    return this.elemTypes.flatMap((t) => t.alignment());
+  }
+
+  toValue(value: T): Value {
+    const out: Value = [];
+    for (let i = 0; i < this.elemTypes.length; i++) {
+      out.push(...this.elemTypes[i]!.toValue(value[i]));
+    }
+    return out;
+  }
+
+  fromValue(value: Value): T {
+    const out: unknown[] = [];
+    for (const t of this.elemTypes) {
+      out.push(t.fromValue(value));
+    }
+    return out as T;
+  }
+}
+
+/** Runtime codec for Compact structs (and struct-encoded types such as `Maybe`/`Either`/`MerkleTreeDigest`). */
+export class CompactTypeStruct<T extends Record<string, unknown>> implements CompactType<T> {
+  readonly fields: ReadonlyArray<readonly [string, CompactType<unknown>]>;
+
+  constructor(fields: ReadonlyArray<readonly [string, CompactType<unknown>]>) {
+    this.fields = fields;
+  }
+
+  alignment(): Alignment {
+    return this.fields.flatMap(([, t]) => t.alignment());
+  }
+
+  toValue(value: T): Value {
+    const out: Value = [];
+    for (const [name, codec] of this.fields) {
+      out.push(...codec.toValue(value[name]));
+    }
+    return out;
+  }
+
+  fromValue(value: Value): T {
+    const out: Record<string, unknown> = {};
+    for (const [name, codec] of this.fields) {
+      out[name] = codec.fromValue(value);
+    }
+    return out as T;
+  }
+}
+
+function encodeAlignedJson<T>(
+  codec: CompactType<T>,
+  value: T,
+): {
+  value: number[][];
+  alignment: Alignment;
+} {
+  return {
+    value: codec.toValue(value).map((atom) => alignedAtom(atom)),
+    alignment: codec.alignment(),
+  };
+}
+
+function decodeAlignedJson<T>(codec: CompactType<T>, raw: { value: number[][] }): T {
+  const atoms = raw.value.map((a) => new Uint8Array(a));
+  return codec.fromValue(atoms);
+}
 
 /** Tagged-serialized Impact VM `StateValue` paired with structured ADT slots. */
 export class StateValue {
@@ -593,34 +786,75 @@ function normalizeImpactOps(ops: unknown[]): unknown[] {
 }
 
 /**
+ * Initialize a contract's Impact VM ledger state from its serialized slot layout
+ * unless an explicit `context.initialState` was supplied by the caller.
+ */
+export function initContractState<PS>(
+  context: ConstructorContext<PS>,
+  initialStateJson: unknown,
+): void {
+  if (context.initialState) {
+    context.currentState = context.initialState.clone();
+    return;
+  }
+  const engine = getContextEngine(context);
+  const res = engine.queryGatherJson(
+    engine.emptyStateValueBytes(),
+    context.contractAddress ?? new Uint8Array(32),
+    JSON.stringify(["pop", { push: { storage: true, value: initialStateJson } }]),
+  );
+  context.currentState = new StateValue(res.stateBytes, engine);
+}
+
+/**
  * Execute Impact VM ledger ops on `context.currentState` via the active native/WASM engine,
  * updating `context.currentState` and recording verified transcript ops + gas in `context.proofData`.
  */
-export function queryLedger<PS>(context: CircuitContext<PS>, ops: unknown[]): unknown[] {
+export function queryLedger<PS>(context: AnyExecutionContext<PS>, ops: unknown[]): unknown[] {
+  const engine = getContextEngine(context);
+  const state = ensureContextState(context);
   const normalized = normalizeImpactOps(ops);
-  const res = context.engine.queryGatherJson(
-    context.currentState.bytes,
-    context.contractAddress,
+  const res = engine.queryGatherJson(
+    state.bytes,
+    context.contractAddress ?? new Uint8Array(32),
     JSON.stringify(normalized),
   );
-  context.currentState = new StateValue(res.stateBytes, context.engine, context.currentState.slots);
+  context.currentState = new StateValue(res.stateBytes, engine, state.slots);
 
-  const prevGas = context.proofData.gas;
-  const newVerified = JSON.parse(res.verifiedOpsJson) as unknown[];
-  const existingVerified = context.proofData.verifiedOpsJson.flatMap(
-    (chunk) => JSON.parse(chunk) as unknown[],
-  );
-  context.proofData = {
-    ...context.proofData,
-    verifiedOpsJson: [JSON.stringify([...existingVerified, ...newVerified])],
-    gas: {
-      readTimePs: prevGas.readTimePs + res.gas.readTimePs,
-      computeTimePs: prevGas.computeTimePs + res.gas.computeTimePs,
-      bytesWritten: prevGas.bytesWritten + res.gas.bytesWritten,
-      bytesDeleted: prevGas.bytesDeleted + res.gas.bytesDeleted,
-    },
-  };
+  if ("proofData" in context && context.proofData) {
+    const prevGas = context.proofData.gas;
+    const newVerified = JSON.parse(res.verifiedOpsJson) as unknown[];
+    const existingVerified = context.proofData.verifiedOpsJson.flatMap(
+      (chunk) => JSON.parse(chunk) as unknown[],
+    );
+    context.proofData = {
+      ...context.proofData,
+      verifiedOpsJson: [JSON.stringify([...existingVerified, ...newVerified])],
+      gas: {
+        readTimePs: prevGas.readTimePs + res.gas.readTimePs,
+        computeTimePs: prevGas.computeTimePs + res.gas.computeTimePs,
+        bytesWritten: prevGas.bytesWritten + res.gas.bytesWritten,
+        bytesDeleted: prevGas.bytesDeleted + res.gas.bytesDeleted,
+      },
+    };
+  }
   return JSON.parse(res.readsJson) as unknown[];
+}
+
+export type StatePath = number | unknown[];
+
+function toStatePath(path: StatePath): unknown[] {
+  return Array.isArray(path) ? path : [path];
+}
+
+function queryReadOnly(state: StateValue, ops: unknown[]): Array<{ value: number[][] }> {
+  const normalized = normalizeImpactOps([{ dup: { n: 0 } }, ...ops]);
+  const res = state.engine.queryGatherJson(
+    state.bytes,
+    new Uint8Array(32),
+    JSON.stringify(normalized),
+  );
+  return JSON.parse(res.readsJson) as Array<{ value: number[][] }>;
 }
 
 /** Read a `Cell` value at `path`. */
@@ -639,18 +873,39 @@ export function writeCell<PS>(
   writePath(state.slots, path, cloneSlotValue(value));
 }
 
-/** Decode a `Cell` value at `slot` for `ledger(state)`. */
-export function decodeCell<T = unknown>(state: StateValue, slot: number): T {
-  return decodeAdtValue(state.slots.get(slot)) as T;
+/** Decode a `Cell` value at `path` for `ledger(state)`. */
+export function decodeCell<T = unknown>(
+  state: StateValue,
+  path: StatePath,
+  codec?: CompactType<T>,
+): T {
+  if (typeof path === "number" && state.slots.has(path)) {
+    return decodeAdtValue(state.slots.get(path)) as T;
+  }
+  const reads = queryReadOnly(state, [
+    { idx: { cached: false, pushPath: false, path: toStatePath(path) } },
+    { popeq: { cached: false, result: null } },
+  ]);
+  const raw = reads[0];
+  if (!raw) throw new CompactError("Failed to read Cell from Impact VM state");
+  return decodeAlignedJson(codec ?? (CompactTypeField as unknown as CompactType<T>), raw);
 }
 
-/** Read a `Counter` ledger field at slot `index` from a `StateValue`. */
-export function decodeCounter(state: StateValue, index: number): bigint {
-  const slotVal = state.slots.get(index);
-  if (isAdtBox(slotVal) && slotVal.__adt === "Counter") {
-    return slotVal.value;
+/** Read a `Counter` ledger field at `path` from a `StateValue`. */
+export function decodeCounter(state: StateValue, path: StatePath): bigint {
+  if (typeof path === "number") {
+    const slotVal = state.slots.get(path);
+    if (isAdtBox(slotVal) && slotVal.__adt === "Counter") {
+      return slotVal.value;
+    }
+    return state.engine.readCounterAtBytes(state.bytes, path);
   }
-  return state.engine.readCounterAtBytes(state.bytes, index);
+  const reads = queryReadOnly(state, [
+    { idx: { cached: false, pushPath: false, path } },
+    { popeq: { cached: false, result: null } },
+  ]);
+  const atom = reads[0]?.value[0];
+  return atom ? leBytesToBigInt(new Uint8Array(atom)) : 0n;
 }
 
 /** Increment a `Counter` at `path` (supports both top-level and nested map counters). */
@@ -746,13 +1001,51 @@ export function mapLookup<PS, V = unknown>(
   return decodeAdtValue(entry.value) as V;
 }
 
-/** Decode a `Map` at `slot` for `ledger(state)`. */
+/** Decode a `Map` at `path` for `ledger(state)`. */
 export function decodeMap<K = unknown, V = unknown>(
   state: StateValue,
-  slot: number,
+  path: StatePath,
+  keyCodec?: CompactType<K>,
+  valDecoder?: (state: StateValue, path: unknown[]) => V,
 ): LedgerMapView<K, V> {
-  const val = state.slots.get(slot);
-  return makeMapView<K, V>(isAdtBox(val) && val.__adt === "Map" ? val : undefined);
+  if (typeof path === "number" && state.slots.has(path)) {
+    const val = state.slots.get(path);
+    return makeMapView<K, V>(isAdtBox(val) && val.__adt === "Map" ? val : undefined);
+  }
+  const basePath = toStatePath(path);
+  return {
+    isEmpty(): boolean {
+      return this.size() === 0n;
+    },
+    size(): bigint {
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: basePath } },
+        "size",
+        { popeq: { cached: false, result: null } },
+      ]);
+      const atom = reads[0]?.value[0];
+      return atom ? leBytesToBigInt(new Uint8Array(atom)) : 0n;
+    },
+    member(key: K): boolean {
+      if (!keyCodec) throw new CompactError("Missing Map key codec");
+      const kJson = encodeAlignedJson(keyCodec, key);
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: basePath } },
+        { push: { storage: false, value: { tag: "cell", content: kJson } } },
+        "member",
+        { popeq: { cached: false, result: null } },
+      ]);
+      return (reads[0]?.value[0]?.[0] ?? 0) !== 0;
+    },
+    lookup(key: K): V {
+      if (!keyCodec || !valDecoder) throw new CompactError("Missing Map lookup codec");
+      if (!this.member(key)) {
+        throw new CompactError("Map lookup failed: key not found");
+      }
+      const kJson = encodeAlignedJson(keyCodec, key);
+      return valDecoder(state, [...basePath, { tag: "value", value: kJson }]);
+    },
+  };
 }
 
 /** Insert `elem` into a `Set` at `path`. */
@@ -778,10 +1071,42 @@ export function setMember<PS>(
   return val.entries.has(canonicalKey(elem));
 }
 
-/** Decode a `Set` at `slot` for `ledger(state)`. */
-export function decodeSet<T = unknown>(state: StateValue, slot: number): LedgerSetView<T> {
-  const val = state.slots.get(slot);
-  return makeSetView<T>(isAdtBox(val) && val.__adt === "Set" ? val : undefined);
+/** Decode a `Set` at `path` for `ledger(state)`. */
+export function decodeSet<T = unknown>(
+  state: StateValue,
+  path: StatePath,
+  elemCodec?: CompactType<T>,
+): LedgerSetView<T> {
+  if (typeof path === "number" && state.slots.has(path)) {
+    const val = state.slots.get(path);
+    return makeSetView<T>(isAdtBox(val) && val.__adt === "Set" ? val : undefined);
+  }
+  const basePath = toStatePath(path);
+  return {
+    isEmpty(): boolean {
+      return this.size() === 0n;
+    },
+    size(): bigint {
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: basePath } },
+        "size",
+        { popeq: { cached: false, result: null } },
+      ]);
+      const atom = reads[0]?.value[0];
+      return atom ? leBytesToBigInt(new Uint8Array(atom)) : 0n;
+    },
+    member(elem: T): boolean {
+      if (!elemCodec) throw new CompactError("Missing Set element codec");
+      const kJson = encodeAlignedJson(elemCodec, elem);
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: basePath } },
+        { push: { storage: false, value: { tag: "cell", content: kJson } } },
+        "member",
+        { popeq: { cached: false, result: null } },
+      ]);
+      return (reads[0]?.value[0]?.[0] ?? 0) !== 0;
+    },
+  };
 }
 
 /** Push `elem` onto the front of a `List` at `path`. */
@@ -828,10 +1153,44 @@ export function listIsEmpty<PS>(context: AnyExecutionContext<PS>, path: LedgerPa
   return listLength(context, path) === 0n;
 }
 
-/** Decode a `List` at `slot` for `ledger(state)`. */
-export function decodeList<T = unknown>(state: StateValue, slot: number): LedgerListView<T> {
-  const val = state.slots.get(slot);
-  return makeListView<T>(isAdtBox(val) && val.__adt === "List" ? val : undefined);
+/** Decode a `List` at `path` for `ledger(state)`. */
+export function decodeList<T = unknown>(
+  state: StateValue,
+  path: StatePath,
+  elemCodec?: CompactType<T>,
+  defaultVal?: T,
+): LedgerListView<T> {
+  if (typeof path === "number" && state.slots.has(path)) {
+    const val = state.slots.get(path);
+    return makeListView<T>(isAdtBox(val) && val.__adt === "List" ? val : undefined);
+  }
+  const basePath = toStatePath(path);
+  return {
+    isEmpty(): boolean {
+      return this.length() === 0n;
+    },
+    length(): bigint {
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: [...basePath, 2] } },
+        { popeq: { cached: false, result: null } },
+      ]);
+      const atom = reads[0]?.value[0];
+      return atom ? leBytesToBigInt(new Uint8Array(atom)) : 0n;
+    },
+    head(): Maybe<T> {
+      if (this.length() === 0n) {
+        return { is_some: false, value: defaultVal ?? (0n as unknown as T) };
+      }
+      if (!elemCodec) throw new CompactError("Missing List element codec");
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: [...basePath, 0] } },
+        { popeq: { cached: false, result: null } },
+      ]);
+      const raw = reads[0];
+      if (!raw) throw new CompactError("Failed to read List head from Impact VM state");
+      return { is_some: true, value: decodeAlignedJson(elemCodec, raw) };
+    },
+  };
 }
 
 /** Insert a leaf into a `MerkleTree` at `path` and update its root. */
@@ -894,14 +1253,76 @@ export function historicMerkleTreeCheckRoot<PS>(
   return merkleTreeCheckRoot(context, path, root);
 }
 
-/** Decode a `MerkleTree` / `HistoricMerkleTree` at `slot` for `ledger(state)`. */
-export function decodeMerkleTree(state: StateValue, slot: number): LedgerMerkleTreeView {
-  const val = state.slots.get(slot);
-  return makeMerkleTreeView(
-    isAdtBox(val) && (val.__adt === "MerkleTree" || val.__adt === "HistoricMerkleTree")
-      ? val
-      : undefined,
-  );
+/** Decode a `MerkleTree` at `path` for `ledger(state)`. */
+export function decodeMerkleTree(
+  state: StateValue,
+  path: StatePath,
+  depth: number = 32,
+): LedgerMerkleTreeView {
+  if (typeof path === "number" && state.slots.has(path)) {
+    const val = state.slots.get(path);
+    return makeMerkleTreeView(
+      isAdtBox(val) && (val.__adt === "MerkleTree" || val.__adt === "HistoricMerkleTree")
+        ? val
+        : undefined,
+    );
+  }
+  const basePath = toStatePath(path);
+  return {
+    isFull(): boolean {
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: [...basePath, 1] } },
+        { popeq: { cached: false, result: null } },
+      ]);
+      const atom = reads[0]?.value[0];
+      const nextIdx = atom ? leBytesToBigInt(new Uint8Array(atom)) : 0n;
+      return nextIdx >= 1n << BigInt(depth);
+    },
+    checkRoot(digest: MerkleTreeDigest): boolean {
+      return this.root().field === digest.field;
+    },
+    root(): MerkleTreeDigest {
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: [...basePath, 0] } },
+        "root",
+        { popeq: { cached: false, result: null } },
+      ]);
+      const atom = reads[0]?.value[0];
+      return { field: atom ? leBytesToBigInt(new Uint8Array(atom)) : 0n };
+    },
+  };
+}
+
+/** Decode a `HistoricMerkleTree` at `path` for `ledger(state)`. */
+export function decodeHistoricMerkleTree(
+  state: StateValue,
+  path: StatePath,
+  depth: number = 32,
+): LedgerMerkleTreeView {
+  if (typeof path === "number" && state.slots.has(path)) {
+    const val = state.slots.get(path);
+    return makeMerkleTreeView(
+      isAdtBox(val) && (val.__adt === "MerkleTree" || val.__adt === "HistoricMerkleTree")
+        ? val
+        : undefined,
+    );
+  }
+  const basePath = toStatePath(path);
+  const view = decodeMerkleTree(state, basePath, depth);
+  return {
+    isFull: () => view.isFull(),
+    root: () => view.root(),
+    checkRoot(digest: MerkleTreeDigest): boolean {
+      const kJson = encodeAlignedJson(CompactTypeField, digest.field);
+      const reads = queryReadOnly(state, [
+        { idx: { cached: false, pushPath: false, path: [...basePath, 2] } },
+        { push: { storage: false, value: { tag: "cell", content: kJson } } },
+        "member",
+        { popeq: { cached: false, result: null } },
+      ]);
+      return (reads[0]?.value[0]?.[0] ?? 0) !== 0;
+    },
+  };
 }
 
 /** Compute the root of a `MerkleTreePath<T>` using Poseidon. */

@@ -29,22 +29,30 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::OptLevel;
 use crate::{
-    AlignmentAtom, CircuitInstr, CircuitProgram, CircuitVal, CircuitVar, ImpactStateValue,
-    ImpactVmOp, PathSegment, ProofCircuit, WireType,
+    AlignmentAtom, CircuitInstr, CircuitVal, CircuitVar, ImpactStateValue, ImpactVmOp, PathSegment,
+    ProofCircuit, TypedVal, WireConstraint, WireType,
 };
 
 const MAX_OPT_ITERATIONS: usize = 8;
 
-/// Optimize every proof circuit in `program`.
-pub fn optimize_program(program: &mut CircuitProgram) {
-    for circuit in &mut program.circuits {
-        optimize_circuit(circuit);
+/// Run `compactc`-compatible SSA fixed-point optimization and compact live variables densely.
+pub(crate) fn run(circuit: &mut ProofCircuit) {
+    circuit.opt_level = OptLevel::Default;
+    for _ in 0..MAX_OPT_ITERATIONS {
+        let before_len = circuit.instructions.len();
+        let (changed_fwd, droppable_lt) = forward_pass(circuit);
+        let changed_bwd = backward_dce(circuit, &droppable_lt);
+        if !changed_fwd && !changed_bwd && circuit.instructions.len() == before_len {
+            break;
+        }
     }
+    compact_vars(circuit);
 }
 
-/// Run SSA optimization passes to a fixed point and compact live variables densely.
-pub fn optimize_circuit(circuit: &mut ProofCircuit) {
+/// Run the default SSA cleanup loop without overriding `circuit.opt_level`.
+pub(crate) fn run_cleanup(circuit: &mut ProofCircuit) {
     for _ in 0..MAX_OPT_ITERATIONS {
         let before_len = circuit.instructions.len();
         let (changed_fwd, droppable_lt) = forward_pass(circuit);
@@ -435,52 +443,110 @@ fn forward_pass(circuit: &mut ProofCircuit) -> (bool, HashSet<CircuitVar>) {
 
     for instr in old_instrs {
         match instr {
-            CircuitInstr::PublicInput {
+            CircuitInstr::Witness {
                 guard,
-                val_t,
-                output,
+                target,
+                args,
+                ret_type,
+                outs,
+                host_outs,
             } => {
-                st.set_type(output, val_t);
-                let mut g = guard.as_ref().map(|x| st.resolve(x));
-                if matches!(g, Some(CircuitVal::Imm(1))) {
-                    g = None;
-                    st.changed = true;
-                }
-                if matches!(g, Some(CircuitVal::Imm(0)))
-                    && val_t == WireType::Native
-                    && st.can_subst(output, &CircuitVal::Imm(0))
-                {
-                    st.subst(output, CircuitVal::Imm(0));
+                let rg = st.resolve(&guard);
+                let rargs: Vec<TypedVal> = args
+                    .into_iter()
+                    .map(|mut a| {
+                        a.wires = st.resolve_vec(&a.wires);
+                        a
+                    })
+                    .collect();
+                if is_const_zero(&rg) {
+                    let mut kept_outs = Vec::new();
+                    let mut all_dropped = true;
+                    for out in outs {
+                        if out.val_t == WireType::Native
+                            && st.can_subst(out.var, &CircuitVal::Imm(0))
+                        {
+                            st.subst(out.var, CircuitVal::Imm(0));
+                        } else {
+                            all_dropped = false;
+                            st.set_type(out.var, out.val_t);
+                            kept_outs.push(out);
+                        }
+                    }
+                    if all_dropped {
+                        st.changed = true;
+                        continue;
+                    }
+                    out.push(CircuitInstr::Witness {
+                        guard: rg,
+                        target,
+                        args: rargs,
+                        ret_type,
+                        outs: kept_outs,
+                        host_outs,
+                    });
                     continue;
                 }
-                out.push(CircuitInstr::PublicInput {
-                    guard: g,
-                    val_t,
-                    output,
+                for wout in &outs {
+                    st.set_type(wout.var, wout.val_t);
+                    match wout.constraint {
+                        WireConstraint::Boolean => st.mark_bool(wout.var),
+                        WireConstraint::Bits(bits) => st.record_bits(wout.var, bits),
+                        WireConstraint::LessThan { bits, .. } => st.record_bits(wout.var, bits),
+                        WireConstraint::None | WireConstraint::Zero => {}
+                    }
+                }
+                out.push(CircuitInstr::Witness {
+                    guard: rg,
+                    target,
+                    args: rargs,
+                    ret_type,
+                    outs,
+                    host_outs,
                 });
             }
-            CircuitInstr::PrivateInput {
-                guard,
-                val_t,
-                output,
-            } => {
-                st.set_type(output, val_t);
-                let mut g = guard.as_ref().map(|x| st.resolve(x));
-                if matches!(g, Some(CircuitVal::Imm(1))) {
-                    g = None;
+            CircuitInstr::Ledger { guard, reads, ops } => {
+                let rg = st.resolve(&guard);
+                let rops: Vec<ImpactVmOp> = ops.iter().map(|op| st.resolve_impact_op(op)).collect();
+                if is_const_zero(&rg) {
+                    let mut kept_reads = Vec::new();
+                    for r in reads {
+                        if r.val_t == WireType::Native && st.can_subst(r.var, &CircuitVal::Imm(0)) {
+                            st.subst(r.var, CircuitVal::Imm(0));
+                            for ev in r.encoded_vars {
+                                if st.can_subst(ev, &CircuitVal::Imm(0)) {
+                                    st.subst(ev, CircuitVal::Imm(0));
+                                }
+                            }
+                        } else {
+                            st.set_type(r.var, r.val_t);
+                            for &ev in &r.encoded_vars {
+                                st.set_type(ev, WireType::Native);
+                            }
+                            kept_reads.push(r);
+                        }
+                    }
                     st.changed = true;
-                }
-                if matches!(g, Some(CircuitVal::Imm(0)))
-                    && val_t == WireType::Native
-                    && st.can_subst(output, &CircuitVal::Imm(0))
-                {
-                    st.subst(output, CircuitVal::Imm(0));
+                    if kept_reads.is_empty() {
+                        continue;
+                    }
+                    out.push(CircuitInstr::Ledger {
+                        guard: rg,
+                        reads: kept_reads,
+                        ops: Vec::new(),
+                    });
                     continue;
                 }
-                out.push(CircuitInstr::PrivateInput {
-                    guard: g,
-                    val_t,
-                    output,
+                for r in &reads {
+                    st.set_type(r.var, r.val_t);
+                    for &ev in &r.encoded_vars {
+                        st.set_type(ev, WireType::Native);
+                    }
+                }
+                out.push(CircuitInstr::Ledger {
+                    guard: rg,
+                    reads,
+                    ops: rops,
                 });
             }
             CircuitInstr::Copy { val, output } => {
@@ -543,7 +609,7 @@ fn forward_pass(circuit: &mut ProofCircuit) -> (bool, HashSet<CircuitVar>) {
                 }
                 out.push(CircuitInstr::ConstrainEq { a: ra, b: rb });
             }
-            CircuitInstr::Assert { cond } => {
+            CircuitInstr::Assert { cond, message } => {
                 let r = st.resolve(&cond);
                 if is_const_one(&r) {
                     st.changed = true;
@@ -554,7 +620,7 @@ fn forward_pass(circuit: &mut ProofCircuit) -> (bool, HashSet<CircuitVar>) {
                     st.changed = true;
                     continue;
                 }
-                out.push(CircuitInstr::Assert { cond: r });
+                out.push(CircuitInstr::Assert { cond: r, message });
             }
             CircuitInstr::Not { a, output } => {
                 let ra = st.resolve(&a);
@@ -1322,15 +1388,6 @@ fn forward_pass(circuit: &mut ProofCircuit) -> (bool, HashSet<CircuitVar>) {
                     output,
                 });
             }
-            CircuitInstr::Impact { guard, op } => {
-                let rg = st.resolve(&guard);
-                if is_const_zero(&rg) {
-                    st.changed = true;
-                    continue;
-                }
-                let rop = st.resolve_impact_op(&op);
-                out.push(CircuitInstr::Impact { guard: rg, op: rop });
-            }
             CircuitInstr::Output { vals } => {
                 let rvals = st.resolve_vec(&vals);
                 out.push(CircuitInstr::Output { vals: rvals });
@@ -1413,9 +1470,8 @@ fn backward_dce(circuit: &mut ProofCircuit, droppable_lt: &HashSet<CircuitVar>) 
             | CircuitInstr::ConstrainToBoolean { .. }
             | CircuitInstr::ConstrainBits { .. }
             | CircuitInstr::ConstrainEq { .. }
-            | CircuitInstr::Impact { .. }
-            | CircuitInstr::PublicInput { .. }
-            | CircuitInstr::PrivateInput { .. }
+            | CircuitInstr::Witness { .. }
+            | CircuitInstr::Ledger { .. }
             | CircuitInstr::Inv { .. }
             | CircuitInstr::FromBytes { .. }
             | CircuitInstr::FromCoordinates { .. }
@@ -1474,9 +1530,18 @@ fn backward_dce(circuit: &mut ProofCircuit, droppable_lt: &HashSet<CircuitVar>) 
 
         // Mark all read operands live.
         match &instr {
-            CircuitInstr::PublicInput { guard, .. } | CircuitInstr::PrivateInput { guard, .. } => {
-                if let Some(g) = guard {
-                    mark_val_live(g, &mut live);
+            CircuitInstr::Witness { guard, args, .. } => {
+                mark_val_live(guard, &mut live);
+                for arg in args {
+                    for w in &arg.wires {
+                        mark_val_live(w, &mut live);
+                    }
+                }
+            }
+            CircuitInstr::Ledger { guard, ops, .. } => {
+                mark_val_live(guard, &mut live);
+                for op in ops {
+                    mark_impact_op_live(op, &mut live);
                 }
             }
             CircuitInstr::ConstrainToBoolean { val }
@@ -1496,10 +1561,6 @@ fn backward_dce(circuit: &mut ProofCircuit, droppable_lt: &HashSet<CircuitVar>) 
             | CircuitInstr::Inv { a, .. } => mark_val_live(a, &mut live),
             CircuitInstr::Encode { input, .. } | CircuitInstr::ToBytes { input, .. } => {
                 mark_val_live(input, &mut live);
-            }
-            CircuitInstr::Impact { guard, op } => {
-                mark_val_live(guard, &mut live);
-                mark_impact_op_live(op, &mut live);
             }
             CircuitInstr::PersistentHash { inputs, .. }
             | CircuitInstr::Keccak256 { inputs, .. }
@@ -1532,7 +1593,7 @@ fn backward_dce(circuit: &mut ProofCircuit, droppable_lt: &HashSet<CircuitVar>) 
                 mark_val_live(a, &mut live);
                 mark_val_live(b, &mut live);
             }
-            CircuitInstr::Assert { cond } => mark_val_live(cond, &mut live),
+            CircuitInstr::Assert { cond, .. } => mark_val_live(cond, &mut live),
             CircuitInstr::Output { vals } => {
                 for v in vals {
                     mark_val_live(v, &mut live);
@@ -1550,7 +1611,7 @@ fn backward_dce(circuit: &mut ProofCircuit, droppable_lt: &HashSet<CircuitVar>) 
 }
 
 /// Renumber all surviving `CircuitVar` IDs densely (`0..N`) and compact `var_names`.
-fn compact_vars(circuit: &mut ProofCircuit) {
+pub(crate) fn compact_vars(circuit: &mut ProofCircuit) {
     let old_names = std::mem::take(&mut circuit.var_names);
     let mut remap: Vec<Option<CircuitVar>> = vec![None; old_names.len()];
     let mut new_names: Vec<String> = Vec::with_capacity(old_names.len());
@@ -1608,15 +1669,58 @@ fn compact_vars(circuit: &mut ProofCircuit) {
     for (var, _) in &mut circuit.inputs {
         *var = alloc(*var, &mut remap, &mut new_names, &old_names);
     }
+    for p in &mut circuit.params {
+        for w in &mut p.wires {
+            *w = alloc(*w, &mut remap, &mut new_names, &old_names);
+        }
+    }
 
     for instr in &mut circuit.instructions {
         match instr {
-            CircuitInstr::PublicInput { guard, output, .. }
-            | CircuitInstr::PrivateInput { guard, output, .. } => {
-                if let Some(g) = guard {
-                    map_val(g, &remap);
+            CircuitInstr::Witness {
+                guard, args, outs, ..
+            } => {
+                map_val(guard, &remap);
+                for arg in args {
+                    for w in &mut arg.wires {
+                        map_val(w, &remap);
+                    }
                 }
-                *output = alloc(*output, &mut remap, &mut new_names, &old_names);
+                for o in outs {
+                    o.var = alloc(o.var, &mut remap, &mut new_names, &old_names);
+                }
+            }
+            CircuitInstr::Ledger { guard, reads, ops } => {
+                map_val(guard, &remap);
+                for r in reads {
+                    r.var = alloc(r.var, &mut remap, &mut new_names, &old_names);
+                    for ev in &mut r.encoded_vars {
+                        *ev = alloc(*ev, &mut remap, &mut new_names, &old_names);
+                    }
+                }
+                for op in ops {
+                    match op {
+                        ImpactVmOp::Idx { path, .. } => {
+                            for seg in path {
+                                if let PathSegment::Dynamic { values, .. } = seg {
+                                    for v in values {
+                                        map_val(v, &remap);
+                                    }
+                                }
+                            }
+                        }
+                        ImpactVmOp::Popeq { results, .. } => {
+                            for v in results {
+                                map_val(v, &remap);
+                            }
+                        }
+                        ImpactVmOp::Push { value, .. } => map_impact_state(value, &remap),
+                        ImpactVmOp::Addi { immediate } | ImpactVmOp::Subi { immediate } => {
+                            map_val(immediate, &remap);
+                        }
+                        _ => {}
+                    }
+                }
             }
             CircuitInstr::ConstrainToBoolean { val } | CircuitInstr::ConstrainBits { val, .. } => {
                 map_val(val, &remap);
@@ -1647,30 +1751,6 @@ fn compact_vars(circuit: &mut ProofCircuit) {
                 map_val(input, &remap);
                 for o in outputs {
                     *o = alloc(*o, &mut remap, &mut new_names, &old_names);
-                }
-            }
-            CircuitInstr::Impact { guard, op } => {
-                map_val(guard, &remap);
-                match op {
-                    ImpactVmOp::Idx { path, .. } => {
-                        for seg in path {
-                            if let PathSegment::Dynamic { values, .. } = seg {
-                                for v in values {
-                                    map_val(v, &remap);
-                                }
-                            }
-                        }
-                    }
-                    ImpactVmOp::Popeq { results, .. } => {
-                        for v in results {
-                            map_val(v, &remap);
-                        }
-                    }
-                    ImpactVmOp::Push { value, .. } => map_impact_state(value, &remap),
-                    ImpactVmOp::Addi { immediate } | ImpactVmOp::Subi { immediate } => {
-                        map_val(immediate, &remap);
-                    }
-                    _ => {}
                 }
             }
             CircuitInstr::PersistentHash { inputs, output, .. }
@@ -1738,7 +1818,7 @@ fn compact_vars(circuit: &mut ProofCircuit) {
                 map_val(b, &remap);
                 *output = alloc(*output, &mut remap, &mut new_names, &old_names);
             }
-            CircuitInstr::Assert { cond } => map_val(cond, &remap),
+            CircuitInstr::Assert { cond, .. } => map_val(cond, &remap),
             CircuitInstr::Output { vals } => {
                 for v in vals {
                     map_val(v, &remap);
@@ -1752,7 +1832,8 @@ fn compact_vars(circuit: &mut ProofCircuit) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::optimize_circuit;
+    use crate::*;
 
     fn mk_circuit(
         inputs: Vec<(&str, WireType)>,
@@ -1773,8 +1854,13 @@ mod tests {
         ProofCircuit {
             name: "test".to_owned(),
             var_names,
+            params: Vec::new(),
+            ret_type: compact_hir::Type::unit(),
+            ret_host_vars: Vec::new(),
             inputs: typed_inputs,
             output_types,
+            opt_level: OptLevel::Default,
+            ledger_optimized: false,
             instructions,
         }
     }
@@ -1824,6 +1910,7 @@ mod tests {
                 },
                 CircuitInstr::Assert {
                     cond: CircuitVal::TRUE,
+                    message: String::new(),
                 },
                 CircuitInstr::Output {
                     vals: vec![CircuitVal::Var(v6)],
@@ -2016,11 +2103,19 @@ mod tests {
                     a: CircuitVal::Var(x),
                     output: inv_x,
                 },
-                // Must keep `PublicInput` because it consumes transcript entries.
-                CircuitInstr::PublicInput {
-                    guard: None,
-                    val_t: WireType::Native,
-                    output: pi,
+                // Must keep `Ledger` because it consumes transcript entries.
+                CircuitInstr::Ledger {
+                    guard: CircuitVal::TRUE,
+                    reads: vec![crate::LedgerRead {
+                        var: pi,
+                        val_t: WireType::Native,
+                        encoded_vars: Vec::new(),
+                    }],
+                    ops: vec![ImpactVmOp::Popeq {
+                        cached: false,
+                        alignment: vec![AlignmentAtom::Field],
+                        results: vec![CircuitVal::Var(pi)],
+                    }],
                 },
                 // Must keep `LessThan` because `pi` is not yet range-constrained to 8 bits.
                 CircuitInstr::LessThan {
@@ -2029,10 +2124,11 @@ mod tests {
                     bits: 8,
                     output: lt,
                 },
-                // Dead `Impact` with guard == 0 CAN be dropped.
-                CircuitInstr::Impact {
+                // Dead `Ledger` with guard == 0 CAN be dropped.
+                CircuitInstr::Ledger {
                     guard: CircuitVal::FALSE,
-                    op: ImpactVmOp::Ckpt,
+                    reads: Vec::new(),
+                    ops: vec![ImpactVmOp::Ckpt],
                 },
                 CircuitInstr::Output { vals: vec![] },
             ],
@@ -2041,13 +2137,10 @@ mod tests {
 
         optimize_circuit(&mut c);
 
-        // Dead Impact dropped; Inv, PublicInput, LessThan, Output all preserved!
+        // Dead Ledger dropped; Inv, Ledger, LessThan, Output all preserved!
         assert_eq!(c.instructions.len(), 4, "{:#?}", c.instructions);
         assert!(matches!(c.instructions[0], CircuitInstr::Inv { .. }));
-        assert!(matches!(
-            c.instructions[1],
-            CircuitInstr::PublicInput { .. }
-        ));
+        assert!(matches!(c.instructions[1], CircuitInstr::Ledger { .. }));
         assert!(matches!(c.instructions[2], CircuitInstr::LessThan { .. }));
         assert!(matches!(c.instructions[3], CircuitInstr::Output { .. }));
     }

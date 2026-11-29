@@ -36,13 +36,14 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = { increment: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-			__compactRuntime.queryLedger(context, [
+			const __mod = __compactRuntime.MAX_FIELD + 1n;
+			const __lreads_1 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
 					pushPath: true,
-					path: 0
+					path: [0]
 				} },
-				{ addi: { immediate: 1 } },
+				{ addi: { immediate: Number(1n) } },
 				{ ins: {
 					cached: true,
 					n: 1
@@ -53,26 +54,29 @@ export class Contract<
 				context
 			};
 		} };
-		this.circuits = { increment: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-			__compactRuntime.queryLedger(context, [
-				{ idx: {
-					cached: false,
-					pushPath: true,
-					path: 0
-				} },
-				{ addi: { immediate: 1 } },
-				{ ins: {
-					cached: true,
-					n: 1
-				} }
-			]);
-			return {
-				result: [],
-				context
-			};
-		} };
+		this.circuits = { increment: this.impureCircuits.increment };
 	}
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [{
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(8);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 8
+						}
+					}]
+				}
+			}]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }
@@ -101,13 +105,14 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = { increment: (context) => {
-			__compactRuntime.queryLedger(context, [
+			const __mod = __compactRuntime.MAX_FIELD + 1n;
+			const __lreads_1 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
 					pushPath: true,
-					path: 0
+					path: [0]
 				} },
-				{ addi: { immediate: 1 } },
+				{ addi: { immediate: Number(1n) } },
 				{ ins: {
 					cached: true,
 					n: 1
@@ -118,26 +123,29 @@ export class Contract {
 				context
 			};
 		} };
-		this.circuits = { increment: (context) => {
-			__compactRuntime.queryLedger(context, [
-				{ idx: {
-					cached: false,
-					pushPath: true,
-					path: 0
-				} },
-				{ addi: { immediate: 1 } },
-				{ ins: {
-					cached: true,
-					n: 1
-				} }
-			]);
-			return {
-				result: [],
-				context
-			};
-		} };
+		this.circuits = { increment: this.impureCircuits.increment };
 	}
 	initialState(context) {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [{
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(8);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 8
+						}
+					}]
+				}
+			}]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }

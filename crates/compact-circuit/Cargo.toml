@@ -24,4 +24,6 @@ repository.workspace = true
 [dependencies]
 compact-hir.workspace = true
 compact-span.workspace = true
+midnight-base-crypto.workspace = true
+midnight-transient-crypto.workspace = true
 sha2.workspace = true

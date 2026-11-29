@@ -18,7 +18,7 @@ pub mod keygen;
 use std::fmt::Write as _;
 
 use compact_circuit::{
-    AlignmentAtom, CircuitInstr, CircuitVal, CircuitVar, ProofCircuit, WireType,
+    AlignmentAtom, CircuitVal, CircuitVar, FlatInstr, FlatProofCircuit, ProofCircuit, WireType,
 };
 pub use keygen::{
     CachedParamsProvider, compile_keys_with_cached_params, default_keygen_jobs, prefetch_params,
@@ -83,20 +83,17 @@ pub struct CircuitModelSummary {
 /// Lower a flattened proof circuit into typed `midnight-zkir` instructions, serialize
 /// canonical `.zkir` v3.1 JSON, hydrate [`IrSource`], and produce tagged `.bzkir` bytes.
 pub fn generate_zkir(circuit: &ProofCircuit) -> Result<GeneratedZkir, ZkirError> {
-    let inputs: Vec<ZkirInput> = circuit
+    let flat = circuit.flatten_for_zkir();
+    let inputs: Vec<ZkirInput> = flat
         .inputs
         .iter()
         .map(|&(v, wt)| ZkirInput {
-            name: ident(circuit, v),
+            name: ident(&flat, v),
             val_t: to_ir_type(wt),
         })
         .collect();
-    let outputs: Vec<IrType> = circuit
-        .output_types
-        .iter()
-        .map(|&wt| to_ir_type(wt))
-        .collect();
-    let instructions = lower_instructions(circuit)?;
+    let outputs: Vec<IrType> = flat.output_types.iter().map(|&wt| to_ir_type(wt)).collect();
+    let instructions = lower_instructions(&flat)?;
 
     let json = render_zkir_json(&inputs, &outputs, &instructions).map_err(|e| {
         ZkirError::SerializeJson {
@@ -161,12 +158,12 @@ struct ZkirInput {
     val_t: IrType,
 }
 
-fn ident(circuit: &ProofCircuit, var: CircuitVar) -> Identifier {
+fn ident(circuit: &FlatProofCircuit, var: CircuitVar) -> Identifier {
     let hint = &circuit.var_names[var.id as usize];
     Identifier(format!("%{hint}.{}", var.id))
 }
 
-fn imm_to_fr(circuit: &ProofCircuit, val: i128) -> Result<Fr, ZkirError> {
+fn imm_to_fr(circuit: &FlatProofCircuit, val: i128) -> Result<Fr, ZkirError> {
     let bytes = val.unsigned_abs().to_le_bytes();
     let f = Fr::from_le_bytes(&bytes).ok_or_else(|| ZkirError::InvalidImmediate {
         circuit: circuit.name.clone(),
@@ -175,7 +172,7 @@ fn imm_to_fr(circuit: &ProofCircuit, val: i128) -> Result<Fr, ZkirError> {
     Ok(if val < 0 { -f } else { f })
 }
 
-fn operand(circuit: &ProofCircuit, val: &CircuitVal) -> Result<Operand, ZkirError> {
+fn operand(circuit: &FlatProofCircuit, val: &CircuitVal) -> Result<Operand, ZkirError> {
     match val {
         CircuitVal::Var(v) => Ok(Operand::Variable(ident(circuit, *v))),
         CircuitVal::Imm(n) => Ok(Operand::Immediate(imm_to_fr(circuit, *n)?)),
@@ -189,7 +186,7 @@ fn operand(circuit: &ProofCircuit, val: &CircuitVal) -> Result<Operand, ZkirErro
     }
 }
 
-fn operands(circuit: &ProofCircuit, vals: &[CircuitVal]) -> Result<Vec<Operand>, ZkirError> {
+fn operands(circuit: &FlatProofCircuit, vals: &[CircuitVal]) -> Result<Vec<Operand>, ZkirError> {
     vals.iter().map(|v| operand(circuit, v)).collect()
 }
 
@@ -225,11 +222,11 @@ fn to_ir_type(wt: WireType) -> IrType {
     }
 }
 
-fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirError> {
+fn lower_instructions(circuit: &FlatProofCircuit) -> Result<Vec<Instruction>, ZkirError> {
     let mut out = Vec::with_capacity(circuit.instructions.len());
     for instr in &circuit.instructions {
         let zkir_instr = match instr {
-            CircuitInstr::PublicInput {
+            FlatInstr::PublicInput {
                 guard,
                 val_t,
                 output,
@@ -238,7 +235,7 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 val_t: to_ir_type(*val_t),
                 output: ident(circuit, *output),
             },
-            CircuitInstr::PrivateInput {
+            FlatInstr::PrivateInput {
                 guard,
                 val_t,
                 output,
@@ -247,36 +244,36 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 val_t: to_ir_type(*val_t),
                 output: ident(circuit, *output),
             },
-            CircuitInstr::ConstrainToBoolean { val } => Instruction::ConstrainToBoolean {
+            FlatInstr::ConstrainToBoolean { val } => Instruction::ConstrainToBoolean {
                 val: operand(circuit, val)?,
             },
-            CircuitInstr::ConstrainBits { val, bits } => Instruction::ConstrainBits {
+            FlatInstr::ConstrainBits { val, bits } => Instruction::ConstrainBits {
                 val: operand(circuit, val)?,
                 bits: *bits,
             },
-            CircuitInstr::ConstrainEq { a, b } => Instruction::ConstrainEq {
+            FlatInstr::ConstrainEq { a, b } => Instruction::ConstrainEq {
                 a: operand(circuit, a)?,
                 b: operand(circuit, b)?,
             },
-            CircuitInstr::LessThan { a, b, bits, output } => Instruction::LessThan {
+            FlatInstr::LessThan { a, b, bits, output } => Instruction::LessThan {
                 a: operand(circuit, a)?,
                 b: operand(circuit, b)?,
                 bits: *bits,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Copy { val, output } => Instruction::Copy {
+            FlatInstr::Copy { val, output } => Instruction::Copy {
                 val: operand(circuit, val)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Encode { input, outputs } => Instruction::Encode {
+            FlatInstr::Encode { input, outputs } => Instruction::Encode {
                 input: operand(circuit, input)?,
                 outputs: outputs.iter().map(|v| ident(circuit, *v)).collect(),
             },
-            CircuitInstr::Impact { guard, op } => Instruction::Impact {
+            FlatInstr::Impact { guard, op } => Instruction::Impact {
                 guard: operand(circuit, guard)?,
                 inputs: operands(circuit, &op.assemble())?,
             },
-            CircuitInstr::PersistentHash {
+            FlatInstr::PersistentHash {
                 alignment,
                 inputs,
                 output,
@@ -285,7 +282,7 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 inputs: operands(circuit, inputs)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Keccak256 {
+            FlatInstr::Keccak256 {
                 alignment,
                 inputs,
                 output,
@@ -294,7 +291,7 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 inputs: operands(circuit, inputs)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Sha512 {
+            FlatInstr::Sha512 {
                 alignment,
                 inputs,
                 output,
@@ -303,15 +300,15 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 inputs: operands(circuit, inputs)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::TransientHash { inputs, output } => Instruction::TransientHash {
+            FlatInstr::TransientHash { inputs, output } => Instruction::TransientHash {
                 inputs: operands(circuit, inputs)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::BytesIntoNatives { bytes, outputs } => Instruction::BytesIntoNatives {
+            FlatInstr::BytesIntoNatives { bytes, outputs } => Instruction::BytesIntoNatives {
                 bytes: Operand::Variable(ident(circuit, *bytes)),
                 outputs: outputs.iter().map(|v| ident(circuit, *v)).collect(),
             },
-            CircuitInstr::BytesFromNatives {
+            FlatInstr::BytesFromNatives {
                 inputs,
                 len,
                 output,
@@ -320,11 +317,11 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 len: *len,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::ToBytes { input, output } => Instruction::ToBytes {
+            FlatInstr::ToBytes { input, output } => Instruction::ToBytes {
                 input: operand(circuit, input)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::FromBytes {
+            FlatInstr::FromBytes {
                 bytes,
                 val_t,
                 output,
@@ -333,7 +330,7 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 val_t: to_ir_type(*val_t),
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Slice {
+            FlatInstr::Slice {
                 bytes,
                 start,
                 len,
@@ -344,13 +341,13 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 len: *len,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::JubjubScalarFromNative { native, output } => {
+            FlatInstr::JubjubScalarFromNative { native, output } => {
                 Instruction::JubjubScalarFromNative {
                     native: operand(circuit, native)?,
                     output: ident(circuit, *output),
                 }
             }
-            CircuitInstr::DivModPowerOfTwo {
+            FlatInstr::DivModPowerOfTwo {
                 val,
                 bits,
                 quotient,
@@ -360,64 +357,64 @@ fn lower_instructions(circuit: &ProofCircuit) -> Result<Vec<Instruction>, ZkirEr
                 bits: *bits,
                 outputs: vec![ident(circuit, *quotient), ident(circuit, *remainder)],
             },
-            CircuitInstr::TestEq { a, b, output } => Instruction::TestEq {
+            FlatInstr::TestEq { a, b, output } => Instruction::TestEq {
                 a: operand(circuit, a)?,
                 b: operand(circuit, b)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Not { a, output } => Instruction::Not {
+            FlatInstr::Not { a, output } => Instruction::Not {
                 a: operand(circuit, a)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Add { a, b, output } => Instruction::Add {
-                a: operand(circuit, a)?,
-                b: operand(circuit, b)?,
-                output: ident(circuit, *output),
-            },
-            CircuitInstr::Mul { a, b, output } => Instruction::Mul {
+            FlatInstr::Add { a, b, output } => Instruction::Add {
                 a: operand(circuit, a)?,
                 b: operand(circuit, b)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Neg { a, output } => Instruction::Neg {
+            FlatInstr::Mul { a, b, output } => Instruction::Mul {
+                a: operand(circuit, a)?,
+                b: operand(circuit, b)?,
+                output: ident(circuit, *output),
+            },
+            FlatInstr::Neg { a, output } => Instruction::Neg {
                 a: operand(circuit, a)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Inv { a, output } => Instruction::Inv {
+            FlatInstr::Inv { a, output } => Instruction::Inv {
                 a: operand(circuit, a)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::EcMul { a, scalar, output } => Instruction::EcMul {
+            FlatInstr::EcMul { a, scalar, output } => Instruction::EcMul {
                 a: operand(circuit, a)?,
                 scalar: operand(circuit, scalar)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::EcMulGenerator { scalar, output } => Instruction::EcMulGenerator {
+            FlatInstr::EcMulGenerator { scalar, output } => Instruction::EcMulGenerator {
                 scalar: operand(circuit, scalar)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::HashToCurve { inputs, output } => Instruction::HashToCurve {
+            FlatInstr::HashToCurve { inputs, output } => Instruction::HashToCurve {
                 inputs: operands(circuit, inputs)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::IntoCoordinates { point, x, y } => Instruction::IntoCoordinates {
+            FlatInstr::IntoCoordinates { point, x, y } => Instruction::IntoCoordinates {
                 point: operand(circuit, point)?,
                 outputs: (ident(circuit, *x), ident(circuit, *y)),
             },
-            CircuitInstr::FromCoordinates { x, y, output } => Instruction::FromCoordinates {
+            FlatInstr::FromCoordinates { x, y, output } => Instruction::FromCoordinates {
                 inputs: (operand(circuit, x)?, operand(circuit, y)?),
                 output: ident(circuit, *output),
             },
-            CircuitInstr::CondSelect { bit, a, b, output } => Instruction::CondSelect {
+            FlatInstr::CondSelect { bit, a, b, output } => Instruction::CondSelect {
                 bit: operand(circuit, bit)?,
                 a: operand(circuit, a)?,
                 b: operand(circuit, b)?,
                 output: ident(circuit, *output),
             },
-            CircuitInstr::Assert { cond } => Instruction::Assert {
+            FlatInstr::Assert { cond } => Instruction::Assert {
                 cond: operand(circuit, cond)?,
             },
-            CircuitInstr::Output { vals } => Instruction::Output {
+            FlatInstr::Output { vals } => Instruction::Output {
                 vals: operands(circuit, vals)?,
             },
         };
@@ -1033,6 +1030,300 @@ mod tests {
         assert!(
             total_opt_instrs < total_unopt_instrs,
             "expected strict overall instruction reduction ({total_unopt_instrs} -> {total_opt_instrs})"
+        );
+    }
+
+    #[test]
+    fn optimization_tiers_preserve_zkir_validity_and_invariants() {
+        let synthetic = r#"
+pragma language_version >= 0.21;
+import CompactStandardLibrary;
+
+export ledger c: Counter;
+export ledger cell: Field;
+
+export circuit tier_showcase(a: Uint<16>, b: Uint<16>, flag: Boolean): Bytes<32> {
+  assert(a == b, "eq check");
+  const k = persistentHash<Uint<8>>(1 as Uint<8>);
+  c.increment(1);
+  cell = 42;
+  const x = cell;
+  assert(x == 42, "read after write");
+  if (flag) {
+    assert(a < 100000, "redundant bound");
+  }
+  return k;
+}
+"#;
+
+        let contracts = [
+            ("tier_showcase", synthetic),
+            ("counter", include_str!("../../../examples/counter.compact")),
+            (
+                "adt_showcase",
+                include_str!("../../../examples/adt_showcase.compact"),
+            ),
+            (
+                "token_vault",
+                include_str!("../../../examples/token_vault.compact"),
+            ),
+        ];
+
+        let tiers = [
+            (
+                "default",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::Default,
+                    ledger_opt: false,
+                },
+            ),
+            (
+                "O2",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O2,
+                    ledger_opt: false,
+                },
+            ),
+            (
+                "O3",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O3,
+                    ledger_opt: false,
+                },
+            ),
+            (
+                "O2+ledger",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O2,
+                    ledger_opt: true,
+                },
+            ),
+            (
+                "O3+ledger",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O3,
+                    ledger_opt: true,
+                },
+            ),
+        ];
+
+        for &(name, src) in &contracts {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file(format!("{name}.compact"), src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "{name}: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                !checked.diagnostics.has_errors(),
+                "{name}: {:?}",
+                checked.diagnostics
+            );
+
+            let def_prog =
+                compact_circuit::lower_to_circuits_with_options(&checked.program, tiers[0].1);
+            let mut def_rows = Vec::new();
+            for c in &def_prog.circuits {
+                c.check_ledger_invariants().unwrap();
+                let z = generate_zkir(c).unwrap();
+                def_rows.push(analyze_model(&z.ir).rows);
+            }
+
+            for &(t_name, opts) in &tiers[1..] {
+                let prog = compact_circuit::lower_to_circuits_with_options(&checked.program, opts);
+                for (ci, c) in prog.circuits.iter().enumerate() {
+                    c.check_ledger_invariants().unwrap_or_else(|e| {
+                        panic!("{name}::{t_name}::{}: {e}", c.name);
+                    });
+                    let z = generate_zkir(c).unwrap_or_else(|e| {
+                        panic!("{name}::{t_name}::{}: generate_zkir failed: {e}", c.name);
+                    });
+                    let m = analyze_model(&z.ir);
+                    if name == "tier_showcase" && t_name == "O3+ledger" {
+                        assert!(
+                            m.rows < def_rows[ci],
+                            "expected O3+ledger to strictly reduce rows on tier_showcase ({} -> {})",
+                            def_rows[ci],
+                            m.rows
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "long-running benchmark across examples and damp corpus"]
+    fn benchmark_optimization_tiers() {
+        use std::path::Path;
+
+        let examples_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut files: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&examples_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "compact"))
+            .map(|p| {
+                (
+                    format!("examples/{}", p.file_stem().unwrap().to_string_lossy()),
+                    p,
+                )
+            })
+            .collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let damp_bench = Path::new("/home/sho/io/damp/bench/compact");
+        if damp_bench.is_dir() {
+            let mut dfiles: Vec<_> = std::fs::read_dir(damp_bench)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "compact"))
+                .map(|p| {
+                    (
+                        format!("damp/{}", p.file_stem().unwrap().to_string_lossy()),
+                        p,
+                    )
+                })
+                .collect();
+            dfiles.sort_by(|a, b| a.0.cmp(&b.0));
+            files.extend(dfiles);
+        }
+
+        let tiers = [
+            (
+                "Default",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::Default,
+                    ledger_opt: false,
+                },
+            ),
+            (
+                "O2",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O2,
+                    ledger_opt: false,
+                },
+            ),
+            (
+                "O3",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O3,
+                    ledger_opt: false,
+                },
+            ),
+            (
+                "O2+Ledger",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O2,
+                    ledger_opt: true,
+                },
+            ),
+            (
+                "O3+Ledger",
+                compact_circuit::OptOptions {
+                    level: compact_circuit::OptLevel::O3,
+                    ledger_opt: true,
+                },
+            ),
+        ];
+
+        println!(
+            "| Circuit | Default (rows / k / instr) | O2 | O3 | O2+Ledger | O3+Ledger | Row Delta |"
+        );
+        println!("|---|---:|---:|---:|---:|---:|---:|");
+
+        let mut total_default_rows = 0usize;
+        let mut total_o2_rows = 0usize;
+        let mut total_o3_rows = 0usize;
+        let mut total_o2l_rows = 0usize;
+        let mut total_o3l_rows = 0usize;
+
+        for (label, path) in files {
+            let Ok(src) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut sm = SourceMap::new();
+            let id = sm.add_file(path.display().to_string(), src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            if parsed.diagnostics.has_errors() {
+                continue;
+            }
+            let checked = check(file, &parsed.ast);
+            if checked.diagnostics.has_errors() {
+                continue;
+            }
+
+            let progs: Vec<_> = tiers
+                .iter()
+                .map(|&(_, opts)| {
+                    compact_circuit::lower_to_circuits_with_options(&checked.program, opts)
+                })
+                .collect();
+
+            let count = progs[0].circuits.len();
+            for ci in 0..count {
+                let cname = &progs[0].circuits[ci].name;
+                let mut metrics = Vec::with_capacity(tiers.len());
+                let mut ok = true;
+                for (ti, prog) in progs.iter().enumerate() {
+                    let c = &prog.circuits[ci];
+                    c.check_ledger_invariants().unwrap_or_else(|e| {
+                        panic!(
+                            "{label}::{cname} ({}): ledger invariant error: {e}",
+                            tiers[ti].0
+                        );
+                    });
+                    match generate_zkir(c) {
+                        Ok(zk) => {
+                            let m = analyze_model(&zk.ir);
+                            metrics.push((m.rows, m.k, zk.ir.instructions.len()));
+                        }
+                        Err(e) => {
+                            eprintln!("SKIP {label}::{cname} ({}): {e}", tiers[ti].0);
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                total_default_rows += metrics[0].0;
+                total_o2_rows += metrics[1].0;
+                total_o3_rows += metrics[2].0;
+                total_o2l_rows += metrics[3].0;
+                total_o3l_rows += metrics[4].0;
+                let delta = metrics[4].0 as isize - metrics[0].0 as isize;
+                println!(
+                    "| `{label}::{cname}` | {} / {} / {} | {} / {} / {} | {} / {} / {} | {} / {} / {} | {} / {} / {} | {:+} |",
+                    metrics[0].0,
+                    metrics[0].1,
+                    metrics[0].2,
+                    metrics[1].0,
+                    metrics[1].1,
+                    metrics[1].2,
+                    metrics[2].0,
+                    metrics[2].1,
+                    metrics[2].2,
+                    metrics[3].0,
+                    metrics[3].1,
+                    metrics[3].2,
+                    metrics[4].0,
+                    metrics[4].1,
+                    metrics[4].2,
+                    delta
+                );
+            }
+        }
+        println!(
+            "| **TOTAL** | **{total_default_rows}** | **{total_o2_rows}** | **{total_o3_rows}** | **{total_o2l_rows}** | **{total_o3l_rows}** | **{:+}** |",
+            total_o3l_rows as isize - total_default_rows as isize
         );
     }
 }

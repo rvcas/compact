@@ -122,16 +122,38 @@ export type Ledger = {
 	};
 };
 export const pureCircuits: PureCircuits = { check_bounds: (a: bigint, b: bigint, limit: bigint): boolean => {
-	const prod: bigint = a * b;
-	return a < b && a <= b && b > a && b >= a && prod <= limit;
+	const __mod = __compactRuntime.MAX_FIELD + 1n;
+	const __w0 = a;
+	const __w1 = b;
+	const __w2 = limit;
+	__compactRuntime.assert(__w0 < 1n << 32n, "integer out of range");
+	__compactRuntime.assert(__w1 < 1n << 32n, "integer out of range");
+	__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
+	const __w3 = __w0 * __w1 % __mod;
+	const __w4 = __w0 < __w1 ? 1n : 0n;
+	const __w5 = __w1 < __w0 ? 1n : 0n;
+	const __w6 = __w5 === 0n ? 1n : 0n;
+	const __w7 = __w4 !== 0n ? __w6 : 0n;
+	const __w8 = __w2 < __w3 ? 1n : 0n;
+	const __w9 = __w8 === 0n ? 1n : 0n;
+	const __w10 = __w7 !== 0n ? __w9 : 0n;
+	return __w10 !== 0n;
 } };
 export const ledger: (state: __compactRuntime.StateValue) => Ledger = (state: __compactRuntime.StateValue): Ledger => {
 	return {
-		balances: __compactRuntime.decodeMap(state, 0),
-		nested: __compactRuntime.decodeMap(state, 1),
-		queue: __compactRuntime.decodeList(state, 2),
-		queues_by_key: __compactRuntime.decodeMap(state, 3),
-		members: __compactRuntime.decodeSet(state, 4)
+		balances: __compactRuntime.decodeMap(state, 0, __compactRuntime.CompactTypeField, (__s, __p) => {
+			return __compactRuntime.decodeCounter(__s, __p);
+		}),
+		nested: __compactRuntime.decodeMap(state, 1, __compactRuntime.CompactTypeBoolean, (__s, __p) => {
+			return __compactRuntime.decodeMap(__s, __p, __compactRuntime.CompactTypeField, (__s, __p) => {
+				return __compactRuntime.decodeCounter(__s, __p);
+			});
+		}),
+		queue: __compactRuntime.decodeList(state, 2, __compactRuntime.CompactTypeField, 0n),
+		queues_by_key: __compactRuntime.decodeMap(state, 3, __compactRuntime.CompactTypeField, (__s, __p) => {
+			return __compactRuntime.decodeList(__s, __p, __compactRuntime.CompactTypeField, 0n);
+		}),
+		members: __compactRuntime.decodeSet(state, 4, __compactRuntime.CompactTypeField)
 	};
 };
 export class Contract<
@@ -145,60 +167,1428 @@ export class Contract<
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			init_nested: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				__compactRuntime.mapInsert(context, 1, true, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, 1, false, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, [1, true], 1n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.mapInsert(context, [1, false], 2n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.counterIncrement(context, [
-					1,
-					false,
-					2n
-				], 2n * 3n);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(1n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [
+							1,
+							{
+								tag: "value",
+								value: {
+									value: [__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})())],
+									alignment: [{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									}]
+								}
+							},
+							{
+								tag: "value",
+								value: {
+									value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+									alignment: [{
+										tag: "atom",
+										value: { tag: "field" }
+									}]
+								}
+							}
+						]
+					} },
+					{ addi: { immediate: Number(6n) } },
+					{ ins: {
+						cached: true,
+						n: 3
+					} }
+				]);
 				return {
 					result: [],
 					context
 				};
 			},
 			enqueue_batch: (context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, bigint> => {
-				for (const x of items) {
-					__compactRuntime.listPushFront(context, 2, x);
-				}
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = items;
+				const __w0 = __ut_1[0];
+				const __w1 = __ut_1[1];
+				const __w2 = __ut_1[2];
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w1, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w2, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				let __w3 = 0n;
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
+				__w3 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 8));
 				return {
-					result: __compactRuntime.listLength(context, 2),
+					result: __w3,
 					context
 				};
 			},
 			seed_range: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				for (let i: bigint = 0n; i < 4n; i = i + 1n) {
-					__compactRuntime.mapInsertDefault(context, 0, i);
-					__compactRuntime.setInsert(context, 4, i);
-				}
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(1n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(1n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_6 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_7 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(3n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_8 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(3n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
 				return {
 					result: [],
 					context
 				};
 			},
 			manage_queue: (context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): __compactRuntime.CircuitResults<T, Maybe<bigint>> => {
-				const dk: bigint = key;
-				if (!__compactRuntime.mapMember(context, 3, dk)) {
-					__compactRuntime.mapInsertDefault(context, 3, dk);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __w0 = key;
+				const __w1 = item;
+				let __w2 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [3]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					"member",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w2 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w3 = __w2 !== 0n ? 0n : 1n;
+				if (__w3 !== 0n) {
+					const __lreads_2 = __compactRuntime.queryLedger(context, [
+						{ idx: {
+							cached: false,
+							pushPath: true,
+							path: [3]
+						} },
+						{ push: {
+							storage: false,
+							value: {
+								tag: "cell",
+								content: {
+									value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+									alignment: [{
+										tag: "atom",
+										value: { tag: "field" }
+									}]
+								}
+							}
+						} },
+						{ push: {
+							storage: true,
+							value: {
+								tag: "array",
+								content: [
+									{ tag: "null" },
+									{ tag: "null" },
+									{
+										tag: "cell",
+										content: {
+											value: [__compactRuntime.alignedAtom((() => {
+												const __ab = new Uint8Array(8);
+												__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+												return __ab;
+											})())],
+											alignment: [{
+												tag: "atom",
+												value: {
+													tag: "bytes",
+													length: 8
+												}
+											}]
+										}
+									}
+								]
+							}
+						} },
+						{ ins: {
+							cached: false,
+							n: 1
+						} },
+						{ ins: {
+							cached: true,
+							n: 1
+						} }
+					]);
 				}
-				__compactRuntime.listPushFront(context, [3, dk], item);
-				const h: Maybe<bigint> = __compactRuntime.listHead(context, [3, dk]);
-				if (!__compactRuntime.listIsEmpty(context, 2)) {
-					__compactRuntime.listPopFront(context, 2);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [3, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w1, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 3
+					} }
+				]);
+				let __w4 = 0n;
+				let __w5 = 0n;
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [3, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					{ dup: { n: 0 } },
+					"type",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					"eq",
+					{ branch: { skip: 4 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ concat: {
+						cached: false,
+						n: 38
+					} },
+					{ jmp: { skip: 2 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})()), __compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}, {
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
+				__w4 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 1));
+				__w5 = __compactRuntime.leBytesToBigInt(new Uint8Array(__lreads_4[0].value[1]));
+				let __w6 = 0n;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					"type",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					"eq",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_5_0_1 = new Uint8Array(__lreads_5[0].value[0]);
+				__w6 = __compactRuntime.leBytesToBigInt(__la_5_0_1.subarray(0, 1));
+				const __w7 = __w6 !== 0n ? 0n : 1n;
+				if (__w7 !== 0n) {
+					const __lreads_6 = __compactRuntime.queryLedger(context, [
+						{ idx: {
+							cached: false,
+							pushPath: true,
+							path: [2]
+						} },
+						{ idx: {
+							cached: false,
+							pushPath: false,
+							path: [1]
+						} },
+						{ ins: {
+							cached: true,
+							n: 1
+						} }
+					]);
 				}
 				return {
-					result: h,
+					result: {
+						is_some: __w4 !== 0n,
+						value: __w5
+					},
 					context
 				};
 			},
 			reset_all: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				__compactRuntime.resetToDefault(context, 0);
-				__compactRuntime.resetToDefault(context, 1);
-				__compactRuntime.resetToDefault(context, 2);
-				__compactRuntime.resetToDefault(context, 3);
-				__compactRuntime.resetToDefault(context, 4);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{ tag: "null" },
+								{ tag: "null" },
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom((() => {
+											const __ab = new Uint8Array(8);
+											__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+											return __ab;
+										})())],
+										alignment: [{
+											tag: "atom",
+											value: {
+												tag: "bytes",
+												length: 8
+											}
+										}]
+									}
+								}
+							]
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(3n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(4n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
 				return {
 					result: [],
 					context
@@ -206,76 +1596,65 @@ export class Contract<
 			}
 		};
 		this.circuits = {
-			init_nested: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				__compactRuntime.mapInsert(context, 1, true, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, 1, false, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, [1, true], 1n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.mapInsert(context, [1, false], 2n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.counterIncrement(context, [
-					1,
-					false,
-					2n
-				], 2n * 3n);
-				return {
-					result: [],
-					context
-				};
-			},
-			enqueue_batch: (context: __compactRuntime.CircuitContext<T>, items: [bigint, bigint, bigint]): __compactRuntime.CircuitResults<T, bigint> => {
-				for (const x of items) {
-					__compactRuntime.listPushFront(context, 2, x);
-				}
-				return {
-					result: __compactRuntime.listLength(context, 2),
-					context
-				};
-			},
-			seed_range: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				for (let i: bigint = 0n; i < 4n; i = i + 1n) {
-					__compactRuntime.mapInsertDefault(context, 0, i);
-					__compactRuntime.setInsert(context, 4, i);
-				}
-				return {
-					result: [],
-					context
-				};
-			},
+			init_nested: this.impureCircuits.init_nested,
+			enqueue_batch: this.impureCircuits.enqueue_batch,
+			seed_range: this.impureCircuits.seed_range,
 			check_bounds: (context: __compactRuntime.CircuitContext<T>, a: bigint, b: bigint, limit: bigint): __compactRuntime.CircuitResults<T, boolean> => {
-				const prod: bigint = a * b;
 				return {
-					result: a < b && a <= b && b > a && b >= a && prod <= limit,
+					result: pureCircuits.check_bounds(a, b, limit),
 					context
 				};
 			},
-			manage_queue: (context: __compactRuntime.CircuitContext<T>, key: bigint, item: bigint): __compactRuntime.CircuitResults<T, Maybe<bigint>> => {
-				const dk: bigint = key;
-				if (!__compactRuntime.mapMember(context, 3, dk)) {
-					__compactRuntime.mapInsertDefault(context, 3, dk);
-				}
-				__compactRuntime.listPushFront(context, [3, dk], item);
-				const h: Maybe<bigint> = __compactRuntime.listHead(context, [3, dk]);
-				if (!__compactRuntime.listIsEmpty(context, 2)) {
-					__compactRuntime.listPopFront(context, 2);
-				}
-				return {
-					result: h,
-					context
-				};
-			},
-			reset_all: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
-				__compactRuntime.resetToDefault(context, 0);
-				__compactRuntime.resetToDefault(context, 1);
-				__compactRuntime.resetToDefault(context, 2);
-				__compactRuntime.resetToDefault(context, 3);
-				__compactRuntime.resetToDefault(context, 4);
-				return {
-					result: [],
-					context
-				};
-			}
+			manage_queue: this.impureCircuits.manage_queue,
+			reset_all: this.impureCircuits.reset_all
 		};
 	}
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "array",
+					content: [
+						{ tag: "null" },
+						{ tag: "null" },
+						{
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					]
+				},
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "map",
+					content: {}
+				}
+			]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }
@@ -336,16 +1715,38 @@ export const artifacts: {
 === index.js ===
 import * as __compactRuntime from "@rvcas/midnight/compact";
 export const pureCircuits = { check_bounds: (a, b, limit) => {
-	const prod = a * b;
-	return a < b && a <= b && b > a && b >= a && prod <= limit;
+	const __mod = __compactRuntime.MAX_FIELD + 1n;
+	const __w0 = a;
+	const __w1 = b;
+	const __w2 = limit;
+	__compactRuntime.assert(__w0 < 1n << 32n, "integer out of range");
+	__compactRuntime.assert(__w1 < 1n << 32n, "integer out of range");
+	__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
+	const __w3 = __w0 * __w1 % __mod;
+	const __w4 = __w0 < __w1 ? 1n : 0n;
+	const __w5 = __w1 < __w0 ? 1n : 0n;
+	const __w6 = __w5 === 0n ? 1n : 0n;
+	const __w7 = __w4 !== 0n ? __w6 : 0n;
+	const __w8 = __w2 < __w3 ? 1n : 0n;
+	const __w9 = __w8 === 0n ? 1n : 0n;
+	const __w10 = __w7 !== 0n ? __w9 : 0n;
+	return __w10 !== 0n;
 } };
 export const ledger = (state) => {
 	return {
-		balances: __compactRuntime.decodeMap(state, 0),
-		nested: __compactRuntime.decodeMap(state, 1),
-		queue: __compactRuntime.decodeList(state, 2),
-		queues_by_key: __compactRuntime.decodeMap(state, 3),
-		members: __compactRuntime.decodeSet(state, 4)
+		balances: __compactRuntime.decodeMap(state, 0, __compactRuntime.CompactTypeField, (__s, __p) => {
+			return __compactRuntime.decodeCounter(__s, __p);
+		}),
+		nested: __compactRuntime.decodeMap(state, 1, __compactRuntime.CompactTypeBoolean, (__s, __p) => {
+			return __compactRuntime.decodeMap(__s, __p, __compactRuntime.CompactTypeField, (__s, __p) => {
+				return __compactRuntime.decodeCounter(__s, __p);
+			});
+		}),
+		queue: __compactRuntime.decodeList(state, 2, __compactRuntime.CompactTypeField, 0n),
+		queues_by_key: __compactRuntime.decodeMap(state, 3, __compactRuntime.CompactTypeField, (__s, __p) => {
+			return __compactRuntime.decodeList(__s, __p, __compactRuntime.CompactTypeField, 0n);
+		}),
+		members: __compactRuntime.decodeSet(state, 4, __compactRuntime.CompactTypeField)
 	};
 };
 export class Contract {
@@ -356,60 +1757,1428 @@ export class Contract {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			init_nested: (context) => {
-				__compactRuntime.mapInsert(context, 1, true, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, 1, false, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, [1, true], 1n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.mapInsert(context, [1, false], 2n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.counterIncrement(context, [
-					1,
-					false,
-					2n
-				], 2n * 3n);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(1n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [1, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [
+							1,
+							{
+								tag: "value",
+								value: {
+									value: [__compactRuntime.alignedAtom((() => {
+										const __ab = new Uint8Array(1);
+										__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+										return __ab;
+									})())],
+									alignment: [{
+										tag: "atom",
+										value: {
+											tag: "bytes",
+											length: 1
+										}
+									}]
+								}
+							},
+							{
+								tag: "value",
+								value: {
+									value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+									alignment: [{
+										tag: "atom",
+										value: { tag: "field" }
+									}]
+								}
+							}
+						]
+					} },
+					{ addi: { immediate: Number(6n) } },
+					{ ins: {
+						cached: true,
+						n: 3
+					} }
+				]);
 				return {
 					result: [],
 					context
 				};
 			},
 			enqueue_batch: (context, items) => {
-				for (const x of items) {
-					__compactRuntime.listPushFront(context, 2, x);
-				}
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __ut_1 = items;
+				const __w0 = __ut_1[0];
+				const __w1 = __ut_1[1];
+				const __w2 = __ut_1[2];
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w1, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [2]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w2, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 2
+					} }
+				]);
+				let __w3 = 0n;
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
+				__w3 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 8));
 				return {
-					result: __compactRuntime.listLength(context, 2),
+					result: __w3,
 					context
 				};
 			},
 			seed_range: (context) => {
-				for (let i = 0n; i < 4n; i = i + 1n) {
-					__compactRuntime.mapInsertDefault(context, 0, i);
-					__compactRuntime.setInsert(context, 4, i);
-				}
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(1n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(1n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_6 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(2n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_7 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [0]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(3n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
+				const __lreads_8 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [4]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(3n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: { tag: "null" }
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} },
+					{ ins: {
+						cached: true,
+						n: 1
+					} }
+				]);
 				return {
 					result: [],
 					context
 				};
 			},
 			manage_queue: (context, key, item) => {
-				const dk = key;
-				if (!__compactRuntime.mapMember(context, 3, dk)) {
-					__compactRuntime.mapInsertDefault(context, 3, dk);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __w0 = key;
+				const __w1 = item;
+				let __w2 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [3]
+					} },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					"member",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w2 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w3 = __w2 !== 0n ? 0n : 1n;
+				if (__w3 !== 0n) {
+					const __lreads_2 = __compactRuntime.queryLedger(context, [
+						{ idx: {
+							cached: false,
+							pushPath: true,
+							path: [3]
+						} },
+						{ push: {
+							storage: false,
+							value: {
+								tag: "cell",
+								content: {
+									value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+									alignment: [{
+										tag: "atom",
+										value: { tag: "field" }
+									}]
+								}
+							}
+						} },
+						{ push: {
+							storage: true,
+							value: {
+								tag: "array",
+								content: [
+									{ tag: "null" },
+									{ tag: "null" },
+									{
+										tag: "cell",
+										content: {
+											value: [__compactRuntime.alignedAtom((() => {
+												const __ab = new Uint8Array(8);
+												__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+												return __ab;
+											})())],
+											alignment: [{
+												tag: "atom",
+												value: {
+													tag: "bytes",
+													length: 8
+												}
+											}]
+										}
+									}
+								]
+							}
+						} },
+						{ ins: {
+							cached: false,
+							n: 1
+						} },
+						{ ins: {
+							cached: true,
+							n: 1
+						} }
+					]);
 				}
-				__compactRuntime.listPushFront(context, [3, dk], item);
-				const h = __compactRuntime.listHead(context, [3, dk]);
-				if (!__compactRuntime.listIsEmpty(context, 2)) {
-					__compactRuntime.listPopFront(context, 2);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ idx: {
+						cached: false,
+						pushPath: true,
+						path: [3, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}]
+					} },
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ addi: { immediate: Number(1n) } },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w1, 32))],
+										alignment: [{
+											tag: "atom",
+											value: { tag: "field" }
+										}]
+									}
+								},
+								{ tag: "null" },
+								{ tag: "null" }
+							]
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 1
+					} },
+					{ swap: { n: 0 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ ins: {
+						cached: true,
+						n: 3
+					} }
+				]);
+				let __w4 = 0n;
+				let __w5 = 0n;
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [3, {
+							tag: "value",
+							value: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [0]
+					} },
+					{ dup: { n: 0 } },
+					"type",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					"eq",
+					{ branch: { skip: 4 } },
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ swap: { n: 0 } },
+					{ concat: {
+						cached: false,
+						n: 38
+					} },
+					{ jmp: { skip: 2 } },
+					"pop",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})()), __compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}, {
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_4_0_1 = new Uint8Array(__lreads_4[0].value[0]);
+				__w4 = __compactRuntime.leBytesToBigInt(__la_4_0_1.subarray(0, 1));
+				__w5 = __compactRuntime.leBytesToBigInt(new Uint8Array(__lreads_4[0].value[1]));
+				let __w6 = 0n;
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [2]
+					} },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					"type",
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					"eq",
+					{ popeq: {
+						cached: true,
+						result: null
+					} }
+				]);
+				const __la_5_0_1 = new Uint8Array(__lreads_5[0].value[0]);
+				__w6 = __compactRuntime.leBytesToBigInt(__la_5_0_1.subarray(0, 1));
+				const __w7 = __w6 !== 0n ? 0n : 1n;
+				if (__w7 !== 0n) {
+					const __lreads_6 = __compactRuntime.queryLedger(context, [
+						{ idx: {
+							cached: false,
+							pushPath: true,
+							path: [2]
+						} },
+						{ idx: {
+							cached: false,
+							pushPath: false,
+							path: [1]
+						} },
+						{ ins: {
+							cached: true,
+							n: 1
+						} }
+					]);
 				}
 				return {
-					result: h,
+					result: {
+						is_some: __w4 !== 0n,
+						value: __w5
+					},
 					context
 				};
 			},
 			reset_all: (context) => {
-				__compactRuntime.resetToDefault(context, 0);
-				__compactRuntime.resetToDefault(context, 1);
-				__compactRuntime.resetToDefault(context, 2);
-				__compactRuntime.resetToDefault(context, 3);
-				__compactRuntime.resetToDefault(context, 4);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(2n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "array",
+							content: [
+								{ tag: "null" },
+								{ tag: "null" },
+								{
+									tag: "cell",
+									content: {
+										value: [__compactRuntime.alignedAtom((() => {
+											const __ab = new Uint8Array(8);
+											__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+											return __ab;
+										})())],
+										alignment: [{
+											tag: "atom",
+											value: {
+												tag: "bytes",
+												length: 8
+											}
+										}]
+									}
+								}
+							]
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_4 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(3n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_5 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(4n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "map",
+							content: {}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
 				return {
 					result: [],
 					context
@@ -417,76 +3186,65 @@ export class Contract {
 			}
 		};
 		this.circuits = {
-			init_nested: (context) => {
-				__compactRuntime.mapInsert(context, 1, true, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, 1, false, __compactRuntime.defaultAdt("Map"));
-				__compactRuntime.mapInsert(context, [1, true], 1n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.mapInsert(context, [1, false], 2n, __compactRuntime.defaultAdt("Counter"));
-				__compactRuntime.counterIncrement(context, [
-					1,
-					false,
-					2n
-				], 2n * 3n);
-				return {
-					result: [],
-					context
-				};
-			},
-			enqueue_batch: (context, items) => {
-				for (const x of items) {
-					__compactRuntime.listPushFront(context, 2, x);
-				}
-				return {
-					result: __compactRuntime.listLength(context, 2),
-					context
-				};
-			},
-			seed_range: (context) => {
-				for (let i = 0n; i < 4n; i = i + 1n) {
-					__compactRuntime.mapInsertDefault(context, 0, i);
-					__compactRuntime.setInsert(context, 4, i);
-				}
-				return {
-					result: [],
-					context
-				};
-			},
+			init_nested: this.impureCircuits.init_nested,
+			enqueue_batch: this.impureCircuits.enqueue_batch,
+			seed_range: this.impureCircuits.seed_range,
 			check_bounds: (context, a, b, limit) => {
-				const prod = a * b;
 				return {
-					result: a < b && a <= b && b > a && b >= a && prod <= limit,
+					result: pureCircuits.check_bounds(a, b, limit),
 					context
 				};
 			},
-			manage_queue: (context, key, item) => {
-				const dk = key;
-				if (!__compactRuntime.mapMember(context, 3, dk)) {
-					__compactRuntime.mapInsertDefault(context, 3, dk);
-				}
-				__compactRuntime.listPushFront(context, [3, dk], item);
-				const h = __compactRuntime.listHead(context, [3, dk]);
-				if (!__compactRuntime.listIsEmpty(context, 2)) {
-					__compactRuntime.listPopFront(context, 2);
-				}
-				return {
-					result: h,
-					context
-				};
-			},
-			reset_all: (context) => {
-				__compactRuntime.resetToDefault(context, 0);
-				__compactRuntime.resetToDefault(context, 1);
-				__compactRuntime.resetToDefault(context, 2);
-				__compactRuntime.resetToDefault(context, 3);
-				__compactRuntime.resetToDefault(context, 4);
-				return {
-					result: [],
-					context
-				};
-			}
+			manage_queue: this.impureCircuits.manage_queue,
+			reset_all: this.impureCircuits.reset_all
 		};
 	}
 	initialState(context) {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "array",
+					content: [
+						{ tag: "null" },
+						{ tag: "null" },
+						{
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(8);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 8), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 8
+									}
+								}]
+							}
+						}
+					]
+				},
+				{
+					tag: "map",
+					content: {}
+				},
+				{
+					tag: "map",
+					content: {}
+				}
+			]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }

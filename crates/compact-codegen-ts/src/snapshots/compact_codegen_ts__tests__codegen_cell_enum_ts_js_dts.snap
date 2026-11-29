@@ -28,9 +28,6 @@ export enum STATE {
 	unset = 0,
 	set = 1
 }
-function _in_state(context: __compactRuntime.CircuitContext<unknown>, s: STATE): boolean {
-	return __compactRuntime.readCell(context, 1) === s;
-}
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
 	set(context: __compactRuntime.CircuitContext<T>, v: bigint): __compactRuntime.CircuitResults<T, []>;
@@ -46,7 +43,7 @@ export type Ledger = {
 };
 export const pureCircuits: PureCircuits = {};
 export const ledger: (state: __compactRuntime.StateValue) => Ledger = (state: __compactRuntime.StateValue): Ledger => {
-	return { value: __compactRuntime.decodeCell(state, 0) };
+	return { value: __compactRuntime.decodeCell(state, 0, __compactRuntime.CompactTypeField) };
 };
 export class Contract<
 	T,
@@ -59,40 +56,191 @@ export class Contract<
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			set: (context: __compactRuntime.CircuitContext<T>, v: bigint): __compactRuntime.CircuitResults<T, []> => {
-				__compactRuntime.assert(_in_state(context, STATE.unset), "already set");
-				__compactRuntime.writeCell(context, 0, v);
-				__compactRuntime.writeCell(context, 1, STATE.set);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __w0 = v;
+				let __w1 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ popeq: {
+						cached: false,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w1 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w2 = __w1 === 0n ? 1n : 0n;
+				__compactRuntime.assert(__w2 === 1n, "already set");
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
 				return {
 					result: [],
 					context
 				};
 			},
 			get: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, bigint> => {
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				let __w0 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ popeq: {
+						cached: false,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w0 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w1 = __w0 === 1n ? 1n : 0n;
+				let __w2 = 0n;
+				if (__w1 !== 0n) {
+					const __lreads_2 = __compactRuntime.queryLedger(context, [
+						{ dup: { n: 0 } },
+						{ idx: {
+							cached: false,
+							pushPath: false,
+							path: [0]
+						} },
+						{ popeq: {
+							cached: false,
+							result: null
+						} }
+					]);
+					__w2 = __compactRuntime.leBytesToBigInt(new Uint8Array(__lreads_2[0].value[0]));
+				}
+				const __w3 = __w1 !== 0n ? __w2 : 0n;
 				return {
-					result: _in_state(context, STATE.set) ? __compactRuntime.readCell(context, 0) : 0n,
+					result: __w3,
 					context
 				};
 			}
 		};
 		this.circuits = {
-			set: (context: __compactRuntime.CircuitContext<T>, v: bigint): __compactRuntime.CircuitResults<T, []> => {
-				__compactRuntime.assert(_in_state(context, STATE.unset), "already set");
-				__compactRuntime.writeCell(context, 0, v);
-				__compactRuntime.writeCell(context, 1, STATE.set);
-				return {
-					result: [],
-					context
-				};
-			},
-			get: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, bigint> => {
-				return {
-					result: _in_state(context, STATE.set) ? __compactRuntime.readCell(context, 0) : 0n,
-					context
-				};
-			}
+			set: this.impureCircuits.set,
+			get: this.impureCircuits.get
 		};
 	}
 	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [{
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+					alignment: [{
+						tag: "atom",
+						value: { tag: "field" }
+					}]
+				}
+			}, {
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(1);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 1
+						}
+					}]
+				}
+			}]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }
@@ -127,12 +275,9 @@ export let STATE = /* @__PURE__ */ function(STATE) {
 	STATE[STATE["set"] = 1] = "set";
 	return STATE;
 }({});
-function _in_state(context, s) {
-	return __compactRuntime.readCell(context, 1) === s;
-}
 export const pureCircuits = {};
 export const ledger = (state) => {
-	return { value: __compactRuntime.decodeCell(state, 0) };
+	return { value: __compactRuntime.decodeCell(state, 0, __compactRuntime.CompactTypeField) };
 };
 export class Contract {
 	witnesses;
@@ -142,40 +287,191 @@ export class Contract {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
 			set: (context, v) => {
-				__compactRuntime.assert(_in_state(context, STATE.unset), "already set");
-				__compactRuntime.writeCell(context, 0, v);
-				__compactRuntime.writeCell(context, 1, STATE.set);
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				const __w0 = v;
+				let __w1 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ popeq: {
+						cached: false,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w1 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w2 = __w1 === 0n ? 1n : 0n;
+				__compactRuntime.assert(__w2 === 1n, "already set");
+				const __lreads_2 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(__w0, 32))],
+								alignment: [{
+									tag: "atom",
+									value: { tag: "field" }
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
+				const __lreads_3 = __compactRuntime.queryLedger(context, [
+					{ push: {
+						storage: false,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ push: {
+						storage: true,
+						value: {
+							tag: "cell",
+							content: {
+								value: [__compactRuntime.alignedAtom((() => {
+									const __ab = new Uint8Array(1);
+									__ab.set(__compactRuntime.bigIntToLeBytes(1n, 1), 0);
+									return __ab;
+								})())],
+								alignment: [{
+									tag: "atom",
+									value: {
+										tag: "bytes",
+										length: 1
+									}
+								}]
+							}
+						}
+					} },
+					{ ins: {
+						cached: false,
+						n: 1
+					} }
+				]);
 				return {
 					result: [],
 					context
 				};
 			},
 			get: (context) => {
+				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				let __w0 = 0n;
+				const __lreads_1 = __compactRuntime.queryLedger(context, [
+					{ dup: { n: 0 } },
+					{ idx: {
+						cached: false,
+						pushPath: false,
+						path: [1]
+					} },
+					{ popeq: {
+						cached: false,
+						result: null
+					} }
+				]);
+				const __la_1_0_1 = new Uint8Array(__lreads_1[0].value[0]);
+				__w0 = __compactRuntime.leBytesToBigInt(__la_1_0_1.subarray(0, 1));
+				const __w1 = __w0 === 1n ? 1n : 0n;
+				let __w2 = 0n;
+				if (__w1 !== 0n) {
+					const __lreads_2 = __compactRuntime.queryLedger(context, [
+						{ dup: { n: 0 } },
+						{ idx: {
+							cached: false,
+							pushPath: false,
+							path: [0]
+						} },
+						{ popeq: {
+							cached: false,
+							result: null
+						} }
+					]);
+					__w2 = __compactRuntime.leBytesToBigInt(new Uint8Array(__lreads_2[0].value[0]));
+				}
+				const __w3 = __w1 !== 0n ? __w2 : 0n;
 				return {
-					result: _in_state(context, STATE.set) ? __compactRuntime.readCell(context, 0) : 0n,
+					result: __w3,
 					context
 				};
 			}
 		};
 		this.circuits = {
-			set: (context, v) => {
-				__compactRuntime.assert(_in_state(context, STATE.unset), "already set");
-				__compactRuntime.writeCell(context, 0, v);
-				__compactRuntime.writeCell(context, 1, STATE.set);
-				return {
-					result: [],
-					context
-				};
-			},
-			get: (context) => {
-				return {
-					result: _in_state(context, STATE.set) ? __compactRuntime.readCell(context, 0) : 0n,
-					context
-				};
-			}
+			set: this.impureCircuits.set,
+			get: this.impureCircuits.get
 		};
 	}
 	initialState(context) {
+		__compactRuntime.initContractState(context, {
+			tag: "array",
+			content: [{
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom(__compactRuntime.bigIntToLeBytes(0n, 32))],
+					alignment: [{
+						tag: "atom",
+						value: { tag: "field" }
+					}]
+				}
+			}, {
+				tag: "cell",
+				content: {
+					value: [__compactRuntime.alignedAtom((() => {
+						const __ab = new Uint8Array(1);
+						__ab.set(__compactRuntime.bigIntToLeBytes(0n, 1), 0);
+						return __ab;
+					})())],
+					alignment: [{
+						tag: "atom",
+						value: {
+							tag: "bytes",
+							length: 1
+						}
+					}]
+				}
+			}]
+		});
 		return __compactRuntime.emptyContractState(context);
 	}
 }

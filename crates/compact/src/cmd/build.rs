@@ -15,9 +15,38 @@
 
 use std::path::PathBuf;
 
-use clap::Args;
-use compact_driver::BuildOptions;
+use clap::{Args, ValueEnum};
+use compact_driver::{BuildOptions, OptLevel, OptOptions};
 use miette::miette;
+
+/// CLI optimization level for `--opt-level` / `-O`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum CliOptLevel {
+    /// Disable optimization passes.
+    #[value(name = "none", alias = "0")]
+    None,
+    /// `compactc`-compatible SSA fixed-point optimization.
+    #[default]
+    #[value(name = "default", alias = "1")]
+    Default,
+    /// Tier B passes (hash-implementation-independent).
+    #[value(name = "O2", alias = "o2", alias = "2")]
+    O2,
+    /// Tier B+ passes (constant hash folding, branch hash sharing, dead phash elimination).
+    #[value(name = "O3", alias = "o3", alias = "3")]
+    O3,
+}
+
+impl From<CliOptLevel> for OptLevel {
+    fn from(level: CliOptLevel) -> Self {
+        match level {
+            CliOptLevel::None => OptLevel::None,
+            CliOptLevel::Default => OptLevel::Default,
+            CliOptLevel::O2 => OptLevel::O2,
+            CliOptLevel::O3 => OptLevel::O3,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct BuildArgs {
@@ -38,6 +67,14 @@ pub struct BuildArgs {
     /// Runtime module specifier imported by generated contract JS/TS (defaults to `@rvcas/midnight/compact`)
     #[arg(long)]
     pub runtime: Option<String>,
+
+    /// Optimization level
+    #[arg(short = 'O', long = "opt-level", value_enum, default_value_t = CliOptLevel::Default)]
+    pub opt_level: CliOptLevel,
+
+    /// Enable Tier C cross-statement ledger optimizations (WitnessIfMerge, Ledger*)
+    #[arg(long)]
+    pub ledger_opt: bool,
 }
 
 impl BuildArgs {
@@ -47,6 +84,7 @@ impl BuildArgs {
 }
 
 pub fn build(args: BuildArgs) -> miette::Result<()> {
+    let level = args.opt_level.into();
     let jobs = match args.jobs {
         Some(0) => return Err(miette!("--jobs must be at least 1")),
         Some(n) => Some(n),
@@ -70,6 +108,10 @@ pub fn build(args: BuildArgs) -> miette::Result<()> {
         skip_zk: args.skip_zk,
         jobs,
         runtime: args.runtime,
+        opt: OptOptions {
+            level,
+            ledger_opt: args.ledger_opt,
+        },
     })?;
 
     Ok(())
