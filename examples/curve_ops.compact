@@ -1,0 +1,54 @@
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// Point arithmetic, coordinates and equality on every curve, Jubjub scalar arithmetic and
+// bytes-to-field casts. Each result is returned, so checking the proof data checks the
+// simulator's value.
+
+export ledger calls: Counter;
+
+export circuit secp256k1_ops(
+  k: Secp256k1Scalar,
+  p: Secp256k1Point
+): [Secp256k1Point, Secp256k1Point, Secp256k1Base, Boolean] {
+  calls.increment(1);
+  const g = ecMulGenerator(k);
+  const kp = ecMul(p, k);
+  return disclose([ecAdd(kp, g), ecAdd(g, g), secp256k1PointX(g), g == kp]);
+}
+
+export circuit p256_ops(k: Secp256r1Scalar, p: Secp256r1Point): [Secp256r1Point, Boolean] {
+  calls.increment(1);
+  const g = ecMulGenerator(k);
+  return disclose([ecAdd(ecMul(p, k), g), g == p]);
+}
+
+export circuit ed25519_ops(
+  k: Curve25519Scalar,
+  p: Curve25519Point
+): [Curve25519Point, Curve25519Base, Curve25519Base, Boolean] {
+  calls.increment(1);
+  const g = ecMulGenerator(k);
+  return disclose([ecAdd(ecMul(p, k), g), curve25519PointX(g), curve25519PointY(g), g == p]);
+}
+
+export circuit jubjub_eq(p: JubjubPoint, q: JubjubPoint): Boolean {
+  calls.increment(1);
+  return disclose(p == q);
+}
+
+export circuit jubjub_scalar_mul(a: Field, b: Field): JubjubScalar {
+  calls.increment(1);
+  return disclose((a as JubjubScalar) * (b as JubjubScalar));
+}
+
+export circuit bytes_to_ed_base(b: Bytes<32>): Curve25519Base {
+  calls.increment(1);
+  return disclose(b as Curve25519Base);
+}
+
+export circuit jubjub_from_coordinates(x: Field, y: Field): JubjubPoint {
+  calls.increment(1);
+  return disclose(constructJubjubPoint(x, y));
+}

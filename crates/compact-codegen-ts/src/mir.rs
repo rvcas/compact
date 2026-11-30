@@ -68,18 +68,19 @@ fn native_encoding_codec(wt: WireType) -> Option<&'static str> {
     (wt.encoded_native_count() > 1).then(|| wire_codec(wt))
 }
 
-/// Runtime `CompactTypeForeignField` (codec plus modular arithmetic) for a foreign-field wire type.
-fn foreign_field_codec(wt: WireType) -> Option<&'static str> {
-    matches!(
-        wt,
+/// Runtime field with modular arithmetic (`add`, `mul`, `neg`, `inv`, `fromBytes`) for a
+/// non-native scalar wire type.
+fn field_arith(wt: WireType) -> Option<&'static str> {
+    match wt {
+        WireType::JubjubScalar => Some("JubjubScalarField"),
         WireType::Secp256k1Base
-            | WireType::Secp256k1Scalar
-            | WireType::Secp256r1Base
-            | WireType::Secp256r1Scalar
-            | WireType::Curve25519Base
-            | WireType::Curve25519Scalar
-    )
-    .then(|| wire_codec(wt))
+        | WireType::Secp256k1Scalar
+        | WireType::Secp256r1Base
+        | WireType::Secp256r1Scalar
+        | WireType::Curve25519Base
+        | WireType::Curve25519Scalar => Some(wire_codec(wt)),
+        _ => None,
+    }
 }
 
 fn val_wire_type(v: &CircuitVal, wire_types: &HashMap<u32, WireType>) -> WireType {
@@ -206,11 +207,8 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     let wt = binary_wire_type(a, b, &wire_types);
                     wire_types.insert(output.id, wt);
                     let expr = if wt.is_point() {
-                        let mut args = ArenaVec::with_capacity_in(2, self);
-                        args.push(Argument::from(self.mir_val(a)));
-                        args.push(Argument::from(self.mir_val(b)));
-                        self.expr_call(SPAN, self.rt_member("ecAdd"), args)
-                    } else if let Some(field) = foreign_field_codec(wt) {
+                        self.point_op(wt, "ecAdd", "add", &[a, b])
+                    } else if let Some(field) = field_arith(wt) {
                         self.rt_codec_call(field, "add", &[a, b])
                     } else {
                         let sum = self.bin_expr(
@@ -230,7 +228,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     declared_vars.insert(output.id);
                     let wt = binary_wire_type(a, b, &wire_types);
                     wire_types.insert(output.id, wt);
-                    let expr = if let Some(field) = foreign_field_codec(wt) {
+                    let expr = if let Some(field) = field_arith(wt) {
                         self.rt_codec_call(field, "mul", &[a, b])
                     } else {
                         let prod = self.bin_expr(
@@ -251,10 +249,8 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     let wt = val_wire_type(a, &wire_types);
                     wire_types.insert(output.id, wt);
                     let expr = if wt.is_point() {
-                        let mut args = ArenaVec::with_capacity_in(1, self);
-                        args.push(Argument::from(self.mir_val(a)));
-                        self.expr_call(SPAN, self.rt_member("ecNeg"), args)
-                    } else if let Some(field) = foreign_field_codec(wt) {
+                        self.point_op(wt, "ecNeg", "neg", &[a])
+                    } else if let Some(field) = field_arith(wt) {
                         self.rt_codec_call(field, "neg", &[a])
                     } else {
                         let av = self.mir_val(a);
@@ -282,7 +278,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     declared_vars.insert(output.id);
                     let wt = val_wire_type(a, &wire_types);
                     wire_types.insert(output.id, wt);
-                    let expr = if let Some(field) = foreign_field_codec(wt) {
+                    let expr = if let Some(field) = field_arith(wt) {
                         self.rt_codec_call(field, "inv", &[a])
                     } else {
                         let mut args = ArenaVec::with_capacity_in(1, self);
@@ -309,11 +305,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 }
                 CircuitInstr::TestEq { a, b, output } => {
                     declared_vars.insert(output.id);
-                    let eq = self.bin_expr(
-                        BinaryOperator::StrictEquality,
-                        self.mir_val(a),
-                        self.mir_val(b),
-                    );
+                    let eq = self.eq_expr(a, b, &wire_types);
                     let expr = Expression::new_conditional_expression(
                         SPAN,
                         eq,
@@ -412,11 +404,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                     }
                 }
                 CircuitInstr::ConstrainEq { a, b } => {
-                    let eq = self.bin_expr(
-                        BinaryOperator::StrictEquality,
-                        self.mir_val(a),
-                        self.mir_val(b),
-                    );
+                    let eq = self.eq_expr(a, b, &wire_types);
                     stmts.push(self.emit_rt_assert(eq, "equality constraint failed"));
                 }
                 CircuitInstr::Assert { cond, message } => {
@@ -624,12 +612,17 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 } => {
                     declared_vars.insert(output.id);
                     wire_types.insert(output.id, *val_t);
-                    let mut largs = ArenaVec::with_capacity_in(1, self);
-                    largs.push(Argument::from(self.expr_ident(SPAN, &wire_name(*bytes))));
-                    stmts.push(self.const_stmt(
-                        &wire_name(*output),
-                        self.expr_call(SPAN, self.rt_member("leBytesToBigInt"), largs),
-                    ));
+                    let expr = match field_arith(*val_t) {
+                        Some(field) => {
+                            self.rt_codec_call(field, "fromBytes", &[&CircuitVal::Var(*bytes)])
+                        }
+                        None => {
+                            let mut largs = ArenaVec::with_capacity_in(1, self);
+                            largs.push(Argument::from(self.expr_ident(SPAN, &wire_name(*bytes))));
+                            self.expr_call(SPAN, self.rt_member("leBytesToBigInt"), largs)
+                        }
+                    };
+                    stmts.push(self.const_stmt(&wire_name(*output), expr));
                 }
                 CircuitInstr::Slice {
                     bytes,
@@ -671,12 +664,9 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         wt => wt,
                     };
                     wire_types.insert(output.id, wt);
-                    let mut args = ArenaVec::with_capacity_in(2, self);
-                    args.push(Argument::from(self.mir_val(a)));
-                    args.push(Argument::from(self.mir_val(scalar)));
                     stmts.push(self.const_stmt(
                         &wire_name(*output),
-                        self.expr_call(SPAN, self.rt_member("ecMul"), args),
+                        self.point_op(wt, "ecMul", "mul", &[a, scalar]),
                     ));
                 }
                 CircuitInstr::EcMulGenerator { scalar, output } => {
@@ -688,11 +678,9 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                         _ => WireType::JubjubPoint,
                     };
                     wire_types.insert(output.id, wt);
-                    let mut args = ArenaVec::with_capacity_in(1, self);
-                    args.push(Argument::from(self.mir_val(scalar)));
                     stmts.push(self.const_stmt(
                         &wire_name(*output),
-                        self.expr_call(SPAN, self.rt_member("ecMulGenerator"), args),
+                        self.point_op(wt, "ecMulGenerator", "mulGenerator", &[scalar]),
                     ));
                 }
                 CircuitInstr::HashToCurve { inputs, output } => {
@@ -714,31 +702,31 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 CircuitInstr::IntoCoordinates { point, x, y } => {
                     declared_vars.insert(x.id);
                     declared_vars.insert(y.id);
-                    let coord_wt = val_wire_type(point, &wire_types).coordinate();
+                    let point_wt = val_wire_type(point, &wire_types);
+                    let coord_wt = point_wt.coordinate();
                     wire_types.insert(x.id, coord_wt);
                     wire_types.insert(y.id, coord_wt);
-                    let mut xargs = ArenaVec::with_capacity_in(1, self);
-                    xargs.push(Argument::from(self.mir_val(point)));
                     stmts.push(self.const_stmt(
                         &wire_name(*x),
-                        self.expr_call(SPAN, self.rt_member("jubjubPointX"), xargs),
+                        self.point_op(point_wt, "jubjubPointX", "x", &[point]),
                     ));
-                    let mut yargs = ArenaVec::with_capacity_in(1, self);
-                    yargs.push(Argument::from(self.mir_val(point)));
                     stmts.push(self.const_stmt(
                         &wire_name(*y),
-                        self.expr_call(SPAN, self.rt_member("jubjubPointY"), yargs),
+                        self.point_op(point_wt, "jubjubPointY", "y", &[point]),
                     ));
                 }
                 CircuitInstr::FromCoordinates { x, y, output } => {
                     declared_vars.insert(output.id);
-                    wire_types.insert(output.id, WireType::JubjubPoint);
-                    let mut args = ArenaVec::with_capacity_in(2, self);
-                    args.push(Argument::from(self.mir_val(x)));
-                    args.push(Argument::from(self.mir_val(y)));
+                    let wt = match val_wire_type(x, &wire_types) {
+                        WireType::Secp256k1Base => WireType::Secp256k1Point,
+                        WireType::Secp256r1Base => WireType::Secp256r1Point,
+                        WireType::Curve25519Base => WireType::Curve25519Point,
+                        _ => WireType::JubjubPoint,
+                    };
+                    wire_types.insert(output.id, wt);
                     stmts.push(self.const_stmt(
                         &wire_name(*output),
-                        self.expr_call(SPAN, self.rt_member("constructJubjubPoint"), args),
+                        self.point_op(wt, "constructJubjubPoint", "fromCoordinates", &[x, y]),
                     ));
                 }
                 CircuitInstr::Encode { input, outputs } => {
@@ -891,6 +879,44 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             self.expr_member(SPAN, self.rt_member(codec), method),
             args,
         )
+    }
+
+    /// A point operation: Jubjub's runtime `jubjub_fn`, or `method` on the curve's point codec.
+    fn point_op(
+        &self,
+        wt: WireType,
+        jubjub_fn: &str,
+        method: &str,
+        operands: &[&CircuitVal],
+    ) -> Expression<'a> {
+        if wt == WireType::JubjubPoint {
+            let mut args = ArenaVec::with_capacity_in(operands.len(), self);
+            for v in operands {
+                args.push(Argument::from(self.mir_val(v)));
+            }
+            self.expr_call(SPAN, self.rt_member(jubjub_fn), args)
+        } else {
+            self.rt_codec_call(wire_codec(wt), method, operands)
+        }
+    }
+
+    /// `a === b`; points compare by value through their codec's `eq`.
+    fn eq_expr(
+        &self,
+        a: &CircuitVal,
+        b: &CircuitVal,
+        wire_types: &HashMap<u32, WireType>,
+    ) -> Expression<'a> {
+        let wt = binary_wire_type(a, b, wire_types);
+        if wt.is_point() {
+            self.rt_codec_call(wire_codec(wt), "eq", &[a, b])
+        } else {
+            self.bin_expr(
+                BinaryOperator::StrictEquality,
+                self.mir_val(a),
+                self.mir_val(b),
+            )
+        }
     }
 
     fn mir_val(&self, val: &CircuitVal) -> Expression<'a> {
