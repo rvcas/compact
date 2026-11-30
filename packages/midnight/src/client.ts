@@ -23,24 +23,58 @@
 
 import {
   StateValue,
+  contractCallTrace,
   createCircuitContext,
+  type CalleeContractClass,
   type CircuitContext,
   type CircuitResults,
   type ConstructorContext,
   type ConstructorResult,
+  type ContractResolver,
+  type PartialProofData,
 } from "./compact.js";
-import type { MidnightEngine } from "./engine.js";
+import type { ContractCallTxInput, MidnightEngine } from "./engine.js";
 import {
   bytesToHex,
   hexToBytes,
   type ArtifactManifest,
   type FinalizedTxData,
+  type KeyRegistration,
   type NetworkProvider,
   type ProverHandle,
   type ProverOptions,
   type ProverSource,
   type WalletProvider,
 } from "./providers.js";
+
+/** A deployed contract other contracts' circuits can call. */
+export interface ContractEntry {
+  readonly contract: CalleeContractClass;
+  readonly prover: ProverHandle;
+}
+
+/** Deployed contracts by lowercase hex address. */
+export interface ContractDirectory {
+  get(addressHex: string): ContractEntry | undefined;
+  register(addressHex: string, entry: ContractEntry): void;
+}
+
+/** Create an empty in-memory `ContractDirectory`. */
+export function createContractDirectory(): ContractDirectory {
+  const entries = new Map<string, ContractEntry>();
+  return {
+    get: (addressHex) => entries.get(addressHex),
+    register: (addressHex, entry) => {
+      entries.set(addressHex, entry);
+    },
+  };
+}
+
+function transcriptJson(proofData: PartialProofData): string | undefined {
+  return proofData.privateTranscriptOutputsJson.length > 0
+    ? `[${proofData.privateTranscriptOutputsJson.join(",")}]`
+    : undefined;
+}
 
 /** Structural shape of a `compact build`-generated contract module (`import * as myContract from ...`). */
 export interface ContractModule<
@@ -49,14 +83,17 @@ export interface ContractModule<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[] = readonly unknown[],
 > {
   readonly Contract: new (witnesses: W) => {
     readonly witnesses: W;
     readonly impureCircuits: C;
-    initialState(context: ConstructorContext<PS>, ...args: InitArgs): ConstructorResult<PS>;
+    initialState(
+      context: ConstructorContext<PS>,
+      ...args: InitArgs
+    ): Promise<ConstructorResult<PS>>;
   };
   readonly ledger: (state: StateValue) => L;
   readonly artifacts?: ArtifactManifest;
@@ -79,12 +116,12 @@ export type BoundCircuits<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 > = {
   readonly [K in keyof C & string]: (
     ...args: Parameters<C[K]> extends [CircuitContext<PS>, ...infer Rest] ? Rest : never
-  ) => Promise<CallTxResult<PS, L, ReturnType<C[K]>["result"]>>;
+  ) => Promise<CallTxResult<PS, L, Awaited<ReturnType<C[K]>>["result"]>>;
 };
 
 /** Connected handle to a deployed Midnight contract with typed `call.<circuit>(...)` methods. */
@@ -93,7 +130,7 @@ export interface DeployedContract<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 > {
   /** Lowercase 64-char hex Midnight contract address. */
@@ -129,6 +166,8 @@ export interface DeployContractOptions<
   readonly networkId?: string;
   readonly ttlSecs?: bigint;
   readonly coinPublicKey?: Uint8Array;
+  /** Callable contracts; defaults to `network.contracts`. The deployed contract registers here. */
+  readonly contracts?: ContractDirectory;
 }
 
 /** Options for `connectContract(...)`. */
@@ -142,6 +181,8 @@ export interface ConnectContractOptions<PS, W> {
   readonly networkId?: string;
   readonly ttlSecs?: bigint;
   readonly coinPublicKey?: Uint8Array;
+  /** Callable contracts; defaults to `network.contracts`. The contract registers here. */
+  readonly contracts?: ContractDirectory;
 }
 
 function isProverHandle(value: unknown): value is ProverHandle {
@@ -172,7 +213,7 @@ export function connectContractWithEngine<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[],
 >(
@@ -194,6 +235,21 @@ export function connectContractWithEngine<
 
   let currentPrivateState = (options.privateState ?? {}) as PS;
   let lastState: StateValue | undefined = initialCachedState;
+
+  const directory = options.contracts ?? options.network.contracts;
+  if (directory && prover) {
+    directory.register(addressHex, { contract: contractModule.Contract, prover });
+  }
+  const resolver: ContractResolver | undefined = directory && {
+    async resolve(address) {
+      const hex = bytesToHex(address);
+      const entry = directory.get(hex);
+      const raw = entry && (await options.network.queryContractState(hex));
+      return entry && raw
+        ? { contract: entry.contract, state: new StateValue(raw, engine) }
+        : undefined;
+    },
+  };
 
   async function fetchState(): Promise<StateValue> {
     const raw = await options.network.queryContractState(addressHex);
@@ -225,31 +281,58 @@ export function connectContractWithEngine<
         contractAddress: addressBytes,
         coinPublicKey: options.coinPublicKey,
         engine,
+        contracts: resolver,
       });
 
-      const out = fn(ctx, ...args);
-      const verifiedOpsJson = out.context.proofData.verifiedOpsJson[0] ?? "[]";
-      const privateTranscriptOutputsJson =
-        out.context.proofData.privateTranscriptOutputsJson.length > 0
-          ? `[${out.context.proofData.privateTranscriptOutputsJson.join(",")}]`
-          : undefined;
+      const out = await fn(ctx, ...args);
 
-      const vkBytes = await prover.getVerifierKey(circuitId);
-      const unprovenTx = engine.buildCallTx({
+      // Root call plus every callee in pre-order; key locations are namespaced per contract.
+      const rootKeyLocation = `${addressHex}/${circuitId}`;
+      const rootMaterial = await prover.getKeyMaterial(circuitId);
+      const calls: ContractCallTxInput[] = [
+        {
+          contractAddress: addressBytes,
+          entryPoint: circuitId,
+          contractStateBytes: currentState.bytes,
+          verifierKeyBytes: rootMaterial.verifierKey,
+          verifiedOpsJson: out.context.proofData.verifiedOpsJson[0] ?? "[]",
+          inputJson: out.context.proofData.inputJson,
+          outputJson: out.context.proofData.outputJson,
+          privateTranscriptOutputsJson: transcriptJson(out.context.proofData),
+          keyLocation: rootKeyLocation,
+        },
+      ];
+      const keys: KeyRegistration[] = [{ keyLocation: rootKeyLocation, material: rootMaterial }];
+      for (const callee of contractCallTrace(out.context)) {
+        const calleeHex = bytesToHex(callee.address);
+        const entry = directory?.get(calleeHex);
+        if (!entry) {
+          throw new Error(`Cross-contract callee 0x${calleeHex} is not in the contract directory`);
+        }
+        const keyLocation = `${calleeHex}/${callee.circuitId}`;
+        const material = await entry.prover.getKeyMaterial(callee.circuitId);
+        calls.push({
+          contractAddress: callee.address,
+          entryPoint: callee.circuitId,
+          contractStateBytes: callee.initialState.bytes,
+          verifierKeyBytes: material.verifierKey,
+          verifiedOpsJson: callee.proofData.verifiedOpsJson[0] ?? "[]",
+          inputJson: callee.proofData.inputJson,
+          outputJson: callee.proofData.outputJson,
+          privateTranscriptOutputsJson: transcriptJson(callee.proofData),
+          commCommRand: callee.commCommRand,
+          keyLocation,
+        });
+        keys.push({ keyLocation, material });
+      }
+
+      const unprovenTx = engine.buildCallsTx({
         networkId,
-        contractAddress: addressBytes,
-        entryPoint: circuitId,
-        contractStateBytes: currentState.bytes,
-        verifierKeyBytes: vkBytes,
-        verifiedOpsJson,
-        inputJson: out.context.proofData.inputJson,
-        outputJson: out.context.proofData.outputJson,
-        privateTranscriptOutputsJson,
-        keyLocation: circuitId,
         ttlSecs: options.ttlSecs ?? defaultTtlSecs(),
+        calls,
       });
 
-      const proven = await prover.proveTx(unprovenTx, [circuitId]);
+      const proven = await prover.proveTx(unprovenTx, keys);
       const finalTxBytes = options.wallet
         ? await options.wallet.balanceTx(proven.txBytes)
         : proven.txBytes;
@@ -302,7 +385,7 @@ export async function deployContractWithEngine<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
   InitArgs extends readonly unknown[],
 >(
@@ -323,7 +406,7 @@ export async function deployContractWithEngine<
           );
         })();
 
-  const init = contract.initialState(
+  const init = await contract.initialState(
     {
       initialPrivateState: (options.privateState ?? {}) as PS,
       coinPublicKey: options.coinPublicKey,
@@ -365,6 +448,7 @@ export async function deployContractWithEngine<
       networkId,
       ttlSecs: options.ttlSecs,
       coinPublicKey: options.coinPublicKey,
+      contracts: options.contracts,
     },
     engine,
     makeProver,

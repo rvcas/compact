@@ -13,11 +13,11 @@ export circuit increment(): [] {
 import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	increment(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	increment(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	increment(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	increment(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {
 	readonly round: bigint;
@@ -35,8 +35,9 @@ export class Contract<
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
-		this.impureCircuits = { increment: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+		this.impureCircuits = { increment: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 			const __mod = __compactRuntime.MAX_FIELD + 1n;
+			__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 			const __lreads_1 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
@@ -49,14 +50,16 @@ export class Contract<
 					n: 1
 				} }
 			]);
+			const __result = [];
+			__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 			return {
-				result: [],
+				result: __result,
 				context
 			};
 		} };
 		this.circuits = { increment: this.impureCircuits.increment };
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+	async initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [{
@@ -104,8 +107,9 @@ export class Contract {
 	impureCircuits;
 	constructor(witnesses) {
 		this.witnesses = witnesses;
-		this.impureCircuits = { increment: (context) => {
+		this.impureCircuits = { increment: async (context) => {
 			const __mod = __compactRuntime.MAX_FIELD + 1n;
+			__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 			const __lreads_1 = __compactRuntime.queryLedger(context, [
 				{ idx: {
 					cached: false,
@@ -118,14 +122,16 @@ export class Contract {
 					n: 1
 				} }
 			]);
+			const __result = [];
+			__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 			return {
-				result: [],
+				result: __result,
 				context
 			};
 		} };
 		this.circuits = { increment: this.impureCircuits.increment };
 	}
-	initialState(context) {
+	async initialState(context) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [{
@@ -159,11 +165,11 @@ export const artifacts = { increment: {
 import * as __compactRuntime from "@rvcas/midnight/compact";
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	increment(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	increment(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	increment(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	increment(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {
 	readonly round: bigint;
@@ -178,7 +184,7 @@ export declare class Contract<
 	circuits: Circuits<T>;
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W);
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
+	initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly increment: {

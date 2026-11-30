@@ -19,8 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use compact_hir::{
-    Circuit, CurveFieldKind, CurveKind, EnumDecl, LedgerAdt, NewTypeDecl, Program as HirProgram,
-    StructDecl, Type,
+    Circuit, CurveKind, EnumDecl, LedgerAdt, NewTypeDecl, Program as HirProgram, StructDecl, Type,
 };
 use compact_span::Span as CompactSpan;
 use oxc_allocator::{Allocator, ArenaVec, GetAllocator};
@@ -223,6 +222,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let type_arguments =
             type_args.map(|params| TSTypeParameterInstantiation::boxed(SPAN, params, self));
         TSType::new_ts_type_reference(SPAN, type_name, type_arguments, self)
+    }
+
+    fn ts_promise(&self, inner: TSType<'a>) -> TSType<'a> {
+        let mut args = ArenaVec::with_capacity_in(1, self);
+        args.push(inner);
+        self.ts_type_ref("Promise", Some(args))
     }
 
     fn ts_runtime_type(
@@ -888,7 +893,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             let mut res_args = ArenaVec::with_capacity_in(2, self);
             res_args.push(self.ts_type_ref("T", None));
             res_args.push(self.hir_type_to_ts(&circuit.ret_type));
-            self.ts_runtime_type("CircuitResults", Some(res_args))
+            self.ts_promise(self.ts_runtime_type("CircuitResults", Some(res_args)))
         } else {
             self.hir_type_to_ts(&circuit.ret_type)
         };
@@ -1336,21 +1341,10 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             )
         };
         match self.input.program.underlying_type(ty) {
-            Type::Field | Type::CurveField(CurveFieldKind::JubjubScalar) => {
-                rt_prop("CompactTypeField")
-            }
-            Type::CurveField(CurveFieldKind::Curve25519Scalar) => {
-                let mut args = ArenaVec::with_capacity_in(2, self);
-                args.push(Argument::from(self.expr_num(SPAN, 26.0)));
-                args.push(Argument::from(self.expr_num(SPAN, 7.0)));
-                new_rt("CompactTypeSplitField", args)
-            }
-            Type::CurveField(_) => {
-                let mut args = ArenaVec::with_capacity_in(2, self);
-                args.push(Argument::from(self.expr_num(SPAN, 24.0)));
-                args.push(Argument::from(self.expr_num(SPAN, 8.0)));
-                new_rt("CompactTypeSplitField", args)
-            }
+            Type::Field => rt_prop("CompactTypeField"),
+            Type::CurveField(field) => rt_prop(mir::wire_codec(
+                compact_circuit::WireType::from_field(*field),
+            )),
             Type::Boolean => rt_prop("CompactTypeBoolean"),
             Type::Enum(_) => rt_prop("CompactTypeEnum"),
             Type::Uint(bits) => {
@@ -1381,34 +1375,9 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
                 new_rt("CompactTypeBytes", args)
             }
             Type::Contract(_) => rt_prop("CompactTypeContract"),
-            Type::CurvePoint(CurveKind::Jubjub) => rt_prop("CompactTypeJubjubPoint"),
-            Type::CurvePoint(curve) => {
-                let split_codec = || {
-                    let mut sa = ArenaVec::with_capacity_in(2, self);
-                    sa.push(Argument::from(self.expr_num(SPAN, 24.0)));
-                    sa.push(Argument::from(self.expr_num(SPAN, 8.0)));
-                    new_rt("CompactTypeSplitField", sa)
-                };
-                let mut fields: Vec<(&str, Expression<'a>)> =
-                    vec![("x", split_codec()), ("y", split_codec())];
-                if matches!(curve, CurveKind::Secp256k1 | CurveKind::Secp256r1) {
-                    fields.push(("identity", rt_prop("CompactTypeBoolean")));
-                }
-                let mut pairs = ArenaVec::with_capacity_in(fields.len(), self);
-                for (fname, fcodec) in fields {
-                    let mut pair = ArenaVec::with_capacity_in(2, self);
-                    pair.push(ArrayExpressionElement::from(self.expr_str(SPAN, fname)));
-                    pair.push(ArrayExpressionElement::from(fcodec));
-                    pairs.push(ArrayExpressionElement::from(
-                        Expression::new_array_expression(SPAN, pair, self),
-                    ));
-                }
-                let mut args = ArenaVec::with_capacity_in(1, self);
-                args.push(Argument::from(Expression::new_array_expression(
-                    SPAN, pairs, self,
-                )));
-                new_rt("CompactTypeStruct", args)
-            }
+            Type::CurvePoint(curve) => rt_prop(mir::wire_codec(
+                compact_circuit::WireType::from_point(*curve),
+            )),
             Type::Opaque(ts_ty) => {
                 if ts_ty == "string" {
                     rt_prop("CompactTypeOpaqueString")
@@ -1728,10 +1697,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let body = FunctionBody::boxed(SPAN, ArenaVec::new_in(self), stmts, self);
         Expression::new_arrow_function_expression(
             self.oxc_span(circuit.span),
-            false,
+            true,
             None,
             formal_params,
-            Some(self.ts_type_annotation(self.ts_runtime_type("CircuitResults", Some(res_targs)))),
+            Some(self.ts_type_annotation(
+                self.ts_promise(self.ts_runtime_type("CircuitResults", Some(res_targs))),
+            )),
             ArrowFunctionBody::FunctionBody(body),
             self,
         )
@@ -1797,10 +1768,12 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
         let body = FunctionBody::boxed(SPAN, ArenaVec::new_in(self), stmts, self);
         Expression::new_arrow_function_expression(
             self.oxc_span(circuit.span),
-            false,
+            true,
             None,
             formal_params,
-            Some(self.ts_type_annotation(self.ts_runtime_type("CircuitResults", Some(res_targs)))),
+            Some(self.ts_type_annotation(
+                self.ts_promise(self.ts_runtime_type("CircuitResults", Some(res_targs))),
+            )),
             ArrowFunctionBody::FunctionBody(body),
             self,
         )
@@ -2123,7 +2096,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
 
         let mut ret_targs = ArenaVec::with_capacity_in(1, self);
         ret_targs.push(self.ts_type_ref("T", None));
-        let ret_ty = self.ts_runtime_type("ConstructorResult", Some(ret_targs));
+        let ret_ty = self.ts_promise(self.ts_runtime_type("ConstructorResult", Some(ret_targs)));
 
         let mut stmts = ArenaVec::new_in(self);
         let mut slotted: Vec<(u32, &compact_hir::LedgerField)> = self
@@ -2188,7 +2161,7 @@ impl<'a, 'b> TsEmitter<'a, 'b> {
             FunctionType::FunctionExpression,
             None,
             false,
-            false,
+            true,
             false,
             None,
             None,

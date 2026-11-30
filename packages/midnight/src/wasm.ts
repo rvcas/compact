@@ -21,7 +21,7 @@
 import initWasmModule, * as wasm from "@rvcas/midnight-wasm";
 
 import type {
-  BuildCallTxInput,
+  BuildCallsTxInput,
   BuildPreimageInput,
   BuiltDeployTx,
   CompiledKeys,
@@ -42,6 +42,7 @@ import {
   isZkConfigProvider,
   resolveParamsFetcher,
   type ParamsFetcher,
+  type KeyRegistration,
   type ProverHandle,
   type ProverOptions,
   type ProverSource,
@@ -118,6 +119,13 @@ export const wasmEngine: MidnightEngine = {
   sampleCommCommRand(): Uint8Array {
     return wasm.sampleCommCommRand();
   },
+  communicationCommitment(
+    inputJson: string | undefined,
+    outputJson: string | undefined,
+    commCommRand: Uint8Array,
+  ): Uint8Array {
+    return wasm.communicationCommitment(inputJson, outputJson, commCommRand);
+  },
   sampleSigningKey(): Uint8Array {
     return wasm.sampleSigningKey();
   },
@@ -142,8 +150,13 @@ export const wasmEngine: MidnightEngine = {
   readCounterAtBytes(stateBytes: Uint8Array, index: number): bigint {
     return wasm.readCounterAtBytes(stateBytes, index);
   },
-  queryGatherJson(stateBytes: Uint8Array, address: Uint8Array, opsJson: string): VmQueryResult {
-    return wasm.queryGatherJson(stateBytes, address, opsJson) as VmQueryResult;
+  queryGatherJson(
+    stateBytes: Uint8Array,
+    address: Uint8Array,
+    opsJson: string,
+    caller?: Uint8Array,
+  ): VmQueryResult {
+    return wasm.queryGatherJson(stateBytes, address, opsJson, caller) as VmQueryResult;
   },
   irK(irBytes: Uint8Array): number {
     return wasm.irK(irBytes);
@@ -173,6 +186,9 @@ export const wasmEngine: MidnightEngine = {
   generateUnsafeTestParams(k: number): Uint8Array {
     return wasm.generateUnsafeTestParams(k);
   },
+  downsizeTestSrs(srs: Uint8Array, k: number): Uint8Array {
+    return wasm.downsizeTestSrs(srs, k);
+  },
   verifyProofWithParams(
     proofBytes: Uint8Array,
     vkBytes: Uint8Array,
@@ -195,40 +211,25 @@ export const wasmEngine: MidnightEngine = {
       ttlSecs,
     ) as BuiltDeployTx;
   },
-  buildCallTx(input: BuildCallTxInput): Uint8Array {
-    return wasm.buildCallTx(
-      input.networkId,
-      input.contractAddress,
-      input.entryPoint,
-      input.contractStateBytes,
-      input.verifierKeyBytes,
-      input.verifiedOpsJson,
-      input.inputJson,
-      input.outputJson,
-      input.privateTranscriptOutputsJson,
-      input.commCommRand,
-      input.keyLocation,
-      input.ttlSecs,
-    );
+  buildCallsTx(input: BuildCallsTxInput): Uint8Array {
+    return wasm.buildCallsTx(input.networkId, input.ttlSecs, [...input.calls]);
   },
   txHash(sealedTxBytes: Uint8Array): Uint8Array {
     return wasm.txHash(sealedTxBytes);
   },
-  createLocalLedger(networkId: string): LocalLedgerEngine {
-    const ledger = new wasm.LocalLedgerHandle(networkId);
+  createLocalLedger(
+    networkId: string,
+    verifyProofs: boolean,
+    testSrs?: Uint8Array,
+  ): LocalLedgerEngine {
+    const ledger = new wasm.LocalLedgerHandle(networkId, verifyProofs, testSrs);
     return {
       applyTx(
         sealedTxBytes: Uint8Array,
         nowSecs: bigint,
-        verifyProofs: boolean,
         enforceBalancing: boolean,
       ): LocalApplyResult {
-        return ledger.applyTx(
-          sealedTxBytes,
-          nowSecs,
-          verifyProofs,
-          enforceBalancing,
-        ) as LocalApplyResult;
+        return ledger.applyTx(sealedTxBytes, nowSecs, enforceBalancing) as LocalApplyResult;
       },
       contractStateBytes(contractAddress: Uint8Array): Uint8Array | null {
         return ledger.contractStateBytes(contractAddress) ?? null;
@@ -332,13 +333,15 @@ export function createWasmProver(
       return material.verifierKey;
     },
 
+    getKeyMaterial: resolveMaterial,
+
     async proveTx(
       unprovenTxBytes: Uint8Array,
-      circuitIds: readonly string[] = [],
+      keys: readonly KeyRegistration[] = [],
     ): Promise<ProvenTx> {
-      for (const id of circuitIds) {
-        const mat = await resolveMaterial(id);
-        handle.registerKey(id, mat.proverKey, mat.verifierKey, mat.ir);
+      for (const { keyLocation, material } of keys) {
+        await ensureParams(material.ir);
+        handle.registerKey(keyLocation, material.proverKey, material.verifierKey, material.ir);
       }
       return handle.proveTx(unprovenTxBytes) as ProvenTx;
     },

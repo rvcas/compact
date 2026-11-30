@@ -25,10 +25,11 @@
 export {
   getDefaultEngine,
   setDefaultEngine,
-  type BuildCallTxInput,
+  type BuildCallsTxInput,
   type BuildPreimageInput,
   type BuiltDeployTx,
   type CompiledKeys,
+  type ContractCallTxInput,
   type DeployOperation,
   type EcPoint,
   type GasSummary,
@@ -53,6 +54,7 @@ export {
   type CircuitArtifactUrls,
   type FinalizedTxData,
   type IndexerProviderConfig,
+  type KeyRegistration,
   type MidnightProvider,
   type MidnightProviders,
   type NetworkId,
@@ -71,11 +73,14 @@ export {
   type ZKConfigProvider,
 } from "./providers.js";
 
-export type {
-  BoundCircuits,
-  CallTxResult,
-  ConnectContractOptions,
-  ContractModule,
-  DeployContractOptions,
-  DeployedContract,
+export {
+  createContractDirectory,
+  type BoundCircuits,
+  type CallTxResult,
+  type ConnectContractOptions,
+  type ContractDirectory,
+  type ContractEntry,
+  type ContractModule,
+  type DeployContractOptions,
+  type DeployedContract,
 } from "./client.js";

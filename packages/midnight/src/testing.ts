@@ -20,23 +20,34 @@
  * and can check witnesses or generate & verify real Halo2 proofs in-process.
  */
 
+import { createContractDirectory, type ContractDirectory } from "./client.js";
 import {
   StateValue,
   buildProofPreimage,
+  contractCallTrace,
   createCircuitContext,
+  type CalleeContractClass,
   type CircuitContext,
   type CircuitResults,
   type ConstructorContext,
   type ConstructorResult,
+  type ContractCallRecord,
+  type ContractResolver,
 } from "./compact.js";
 import { getDefaultEngine, type GasSummary, type MidnightEngine } from "./engine.js";
-import { bytesToHex, hexToBytes, type FinalizedTxData, type NetworkProvider } from "./providers.js";
+import {
+  bytesToHex,
+  hexToBytes,
+  type FinalizedTxData,
+  type NetworkProvider,
+  type ParamsFetcher,
+} from "./providers.js";
 
 /** Minimal structural shape of a `compact build`-generated `Contract` class. */
 export interface CompiledContract<PS, W, C extends Record<string, (...args: never[]) => unknown>> {
   readonly witnesses: W;
   readonly impureCircuits: C;
-  initialState(context: ConstructorContext<PS>, ...args: any[]): ConstructorResult<PS>;
+  initialState(context: ConstructorContext<PS>, ...args: any[]): Promise<ConstructorResult<PS>>;
 }
 
 /** Result of executing an impure circuit inside `ContractSimulator`. */
@@ -47,6 +58,45 @@ export interface SimulationCallResult<PS, L, R> {
   readonly privateState: PS;
   readonly gas: GasSummary;
   readonly preimageBytes: Uint8Array;
+  /** Cross-contract calls in transaction order. */
+  readonly contractCalls: readonly ContractCallRecord[];
+}
+
+/** Simulators that can call each other's circuits; pass one instance to each simulator. */
+export interface SimulatedContracts extends ContractResolver {
+  register(
+    address: Uint8Array,
+    contract: CalleeContractClass,
+    state: { get(): StateValue; set(next: StateValue): void },
+  ): void;
+  /** Store each callee's final state after a root call. */
+  commit(calls: readonly ContractCallRecord[]): void;
+}
+
+/** Create an empty `SimulatedContracts`. */
+export function createSimulatedContracts(): SimulatedContracts {
+  const entries = new Map<
+    string,
+    {
+      readonly contract: CalleeContractClass;
+      readonly state: { get(): StateValue; set(next: StateValue): void };
+    }
+  >();
+  return {
+    register(address, contract, state) {
+      entries.set(bytesToHex(address), { contract, state });
+    },
+    async resolve(address) {
+      const entry = entries.get(bytesToHex(address));
+      return entry && { contract: entry.contract, state: entry.state.get() };
+    },
+    commit(calls) {
+      // No re-entrancy, so the last call to a contract holds its final state.
+      for (const call of calls) {
+        entries.get(bytesToHex(call.address))?.state.set(call.finalState);
+      }
+    },
+  };
 }
 
 /** In-memory Compact contract simulator. */
@@ -55,7 +105,7 @@ export interface ContractSimulator<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 > {
   readonly contractAddress: Uint8Array;
@@ -66,18 +116,18 @@ export interface ContractSimulator<
   call<K extends keyof C & string>(
     circuitId: K,
     ...args: Parameters<C[K]> extends [CircuitContext<PS>, ...infer Rest] ? Rest : never
-  ): SimulationCallResult<PS, L, ReturnType<C[K]>["result"]>;
+  ): Promise<SimulationCallResult<PS, L, Awaited<ReturnType<C[K]>>["result"]>>;
   check(preimageBytes: Uint8Array, irBytes: Uint8Array): Array<number | null>;
 }
 
-/** Create an in-memory simulator for a compiled Compact contract. */
-export function createContractSimulator<
+/** Create an in-memory simulator for a compiled Compact contract (runs its async constructor). */
+export async function createContractSimulator<
   PS,
   W,
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 >(options: {
   contract: CompiledContract<PS, W, C>;
@@ -88,12 +138,14 @@ export function createContractSimulator<
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
-}): ContractSimulator<PS, L, C> {
+  /** Lets this simulator's circuits call other simulators in `contracts`. */
+  contracts?: SimulatedContracts;
+}): Promise<ContractSimulator<PS, L, C>> {
   const engine = options.engine ?? getDefaultEngine();
   const contractAddress = options.contractAddress ?? new Uint8Array(32);
   const coinPublicKey = options.coinPublicKey ?? new Uint8Array(32);
 
-  const init = options.contract.initialState(
+  const init = await options.contract.initialState(
     {
       initialPrivateState: options.initialPrivateState,
       initialState: options.initialState,
@@ -106,6 +158,17 @@ export function createContractSimulator<
 
   let currentState = init.currentContractState;
   let currentPrivateState = init.currentPrivateState;
+  options.contracts?.register(
+    contractAddress,
+    // SAFETY: generated contracts are instances of the generated `Contract` class.
+    options.contract.constructor as unknown as CalleeContractClass,
+    {
+      get: () => currentState,
+      set: (next) => {
+        currentState = next;
+      },
+    },
+  );
 
   return {
     contractAddress,
@@ -126,10 +189,10 @@ export function createContractSimulator<
       return options.ledger(currentState);
     },
 
-    call<K extends keyof C & string>(
+    async call<K extends keyof C & string>(
       circuitId: K,
       ...args: Parameters<C[K]> extends [CircuitContext<PS>, ...infer Rest] ? Rest : never
-    ): SimulationCallResult<PS, L, ReturnType<C[K]>["result"]> {
+    ): Promise<SimulationCallResult<PS, L, Awaited<ReturnType<C[K]>>["result"]>> {
       const fn = options.contract.impureCircuits[circuitId];
       if (!fn) {
         throw new Error(`Unknown impure circuit '${circuitId}'`);
@@ -140,8 +203,11 @@ export function createContractSimulator<
         contractAddress,
         coinPublicKey,
         engine,
+        contracts: options.contracts,
       });
-      const out = fn(ctx, ...args);
+      const out = await fn(ctx, ...args);
+      const contractCalls = contractCallTrace(out.context);
+      options.contracts?.commit(contractCalls);
       currentState = out.context.currentState;
       currentPrivateState = out.context.currentPrivateState;
       const preimageBytes = buildProofPreimage(out.context, circuitId);
@@ -152,6 +218,7 @@ export function createContractSimulator<
         privateState: currentPrivateState,
         gas: out.context.proofData.gas,
         preimageBytes,
+        contractCalls,
       };
     },
 
@@ -161,11 +228,36 @@ export function createContractSimulator<
   };
 }
 
+/**
+ * Insecure SRS shared by a test's provers (`params`) and its LocalNetwork (`verifyProofs`),
+ * so the ledger verifies proofs offline. Tests only.
+ */
+export interface TestSrs {
+  readonly maxK: number;
+  readonly bytes: Uint8Array;
+  readonly params: ParamsFetcher;
+}
+
+/** Generate a fresh `TestSrs` for circuits up to `2^maxK` rows. */
+export function createTestSrs(maxK: number, engine: MidnightEngine = getDefaultEngine()): TestSrs {
+  const bytes = engine.generateUnsafeTestParams(maxK);
+  const byK = new Map<number, Uint8Array>();
+  return {
+    maxK,
+    bytes,
+    async params(k) {
+      const cached = byK.get(k) ?? engine.downsizeTestSrs(bytes, k);
+      byK.set(k, cached);
+      return cached;
+    },
+  };
+}
+
 /** Options for `createLocalNetwork(...)`. */
 export interface LocalNetworkOptions {
   readonly networkId?: string;
-  /** Verify Halo2 proofs against Midnight's embedded `PARAMS_VERIFIER` (set `false` when using `unsafeTestParams`). */
-  readonly verifyProofs?: boolean;
+  /** `true`: Midnight's real params; a `TestSrs`: that SRS; `false` (default): skip. */
+  readonly verifyProofs?: boolean | TestSrs;
   /** Enforce Dust/Zswap fee balancing (defaults to `false` for zero-wallet local dev). */
   readonly enforceBalancing?: boolean;
   /** Initial block timestamp in UNIX seconds (defaults to `Math.floor(Date.now() / 1000)`). */
@@ -182,6 +274,8 @@ export interface LocalNetwork extends NetworkProvider {
   blockHeight(): bigint;
   /** Read a contract's current on-chain `StateValue` directly. */
   getContractState(address: string | Uint8Array): StateValue | null;
+  /** Contracts deployed or connected through this network, callable from other contracts. */
+  readonly contracts: ContractDirectory;
 }
 
 /**
@@ -194,7 +288,11 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
   const networkId = options.networkId ?? "undeployed";
   const verifyProofs = options.verifyProofs ?? false;
   const enforceBalancing = options.enforceBalancing ?? false;
-  const ledger = engine.createLocalLedger(networkId);
+  const ledger = engine.createLocalLedger(
+    networkId,
+    verifyProofs === true,
+    typeof verifyProofs === "object" ? verifyProofs.bytes : undefined,
+  );
   const finalizedTxs = new Map<string, FinalizedTxData>();
 
   let nowSecs = options.startTimeSecs ?? BigInt(Math.floor(Date.now() / 1000));
@@ -202,6 +300,7 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
 
   return {
     networkId,
+    contracts: createContractDirectory(),
 
     advanceTime(deltaSecs: bigint): void {
       nowSecs += deltaSecs;
@@ -218,7 +317,7 @@ export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetw
     },
 
     async submitTx(txBytes: Uint8Array): Promise<string> {
-      const res = ledger.applyTx(txBytes, nowSecs, verifyProofs, enforceBalancing);
+      const res = ledger.applyTx(txBytes, nowSecs, enforceBalancing);
       const txHash = bytesToHex(res.txHash);
       height += 1n;
       const blockHash = height.toString(16).padStart(64, "0");

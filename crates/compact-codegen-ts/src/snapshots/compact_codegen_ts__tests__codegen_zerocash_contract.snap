@@ -120,13 +120,13 @@ export type Witnesses<T> = {
 	context$encrypt(context: __compactRuntime.WitnessContext<Ledger, T>, pk: Uint8Array, coin: coin_info): [T, Uint8Array];
 };
 export type ImpureCircuits<T> = {
-	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): __compactRuntime.CircuitResults<T, []>;
-	zerocash_mint(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): Promise<__compactRuntime.CircuitResults<T, []>>;
+	zerocash_mint(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): __compactRuntime.CircuitResults<T, []>;
-	zerocash_mint(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): Promise<__compactRuntime.CircuitResults<T, []>>;
+	zerocash_mint(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {};
 export const pureCircuits: PureCircuits = {};
@@ -143,7 +143,7 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			spend: (context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): __compactRuntime.CircuitResults<T, []> => {
+			spend: async (context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = dest_public_key;
 				const __ut_2 = __ut_1.zk;
@@ -161,6 +161,7 @@ export class Contract<
 				const __ut_8 = __ut_7.bytes;
 				const __w5 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(31, 32));
 				const __w6 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeStruct([["zk", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["encryption", __compactRuntime.CompactTypeOpaqueUint8Array]]), new __compactRuntime.CompactTypeStruct([["nonce", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["opening", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]])]), [dest_public_key, input_coin]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
@@ -170,6 +171,7 @@ export class Contract<
 				let __w7 = 0n;
 				let __w8 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]]), __wres_1);
 				const __ut_9 = __wres_1;
 				const __ut_10 = __ut_9.bytes;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_10.subarray(31, 32));
@@ -391,6 +393,7 @@ export class Contract<
 					__out.set(__compactRuntime.bigIntToLeBytes(__w19, 1), 31);
 					return __out;
 				})() });
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["path", new __compactRuntime.CompactTypeVector(32, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]]), __wres_2);
 				const __ut_11 = __wres_2;
 				const __ut_12 = __ut_11.leaf;
 				const __ut_13 = __ut_12.bytes;
@@ -743,6 +746,7 @@ export class Contract<
 				let __w192 = 0n;
 				let __w193 = 0n;
 				const __wres_3 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["nonce", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["opening", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]]), __wres_3);
 				const __ut_79 = __wres_3;
 				const __ut_80 = __ut_79.nonce;
 				const __ut_81 = __ut_80.bytes;
@@ -893,6 +897,7 @@ export class Contract<
 						return __out;
 					})() }
 				});
+				__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeOpaqueUint8Array, __wres_4);
 				const __h1040000 = __wres_4;
 				const __w1040000 = 0n;
 				__w200 = __w1040000;
@@ -951,18 +956,22 @@ export class Contract<
 					})() }
 				});
 				const __ut_84 = __wres_5;
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			zerocash_mint: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+			zerocash_mint: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				let __w1 = 0n;
 				let __w2 = 0n;
 				let __w3 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["nonce", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["opening", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]]), __wres_1);
 				const __ut_1 = __wres_1;
 				const __ut_2 = __ut_1.nonce;
 				const __ut_3 = __ut_2.bytes;
@@ -979,6 +988,7 @@ export class Contract<
 				let __w4 = 0n;
 				let __w5 = 0n;
 				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]]), __wres_2);
 				const __ut_6 = __wres_2;
 				const __ut_7 = __ut_6.bytes;
 				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_7.subarray(31, 32));
@@ -1121,8 +1131,10 @@ export class Contract<
 						n: 2
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			}
@@ -1132,7 +1144,7 @@ export class Contract<
 			zerocash_mint: this.impureCircuits.zerocash_mint
 		};
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+	async initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -1222,7 +1234,7 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			spend: (context, dest_public_key, input_coin) => {
+			spend: async (context, dest_public_key, input_coin) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = dest_public_key;
 				const __ut_2 = __ut_1.zk;
@@ -1240,6 +1252,7 @@ export class Contract {
 				const __ut_8 = __ut_7.bytes;
 				const __w5 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(31, 32));
 				const __w6 = __compactRuntime.leBytesToBigInt(__ut_8.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeStruct([["zk", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["encryption", __compactRuntime.CompactTypeOpaqueUint8Array]]), new __compactRuntime.CompactTypeStruct([["nonce", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["opening", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]])]), [dest_public_key, input_coin]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w3 < 1n << 8n, "integer out of range");
@@ -1249,6 +1262,7 @@ export class Contract {
 				let __w7 = 0n;
 				let __w8 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$zk_secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]]), __wres_1);
 				const __ut_9 = __wres_1;
 				const __ut_10 = __ut_9.bytes;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_10.subarray(31, 32));
@@ -1470,6 +1484,7 @@ export class Contract {
 					__out.set(__compactRuntime.bigIntToLeBytes(__w19, 1), 31);
 					return __out;
 				})() });
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["path", new __compactRuntime.CompactTypeVector(32, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]]), __wres_2);
 				const __ut_11 = __wres_2;
 				const __ut_12 = __ut_11.leaf;
 				const __ut_13 = __ut_12.bytes;
@@ -1822,6 +1837,7 @@ export class Contract {
 				let __w192 = 0n;
 				let __w193 = 0n;
 				const __wres_3 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["nonce", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["opening", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]]), __wres_3);
 				const __ut_79 = __wres_3;
 				const __ut_80 = __ut_79.nonce;
 				const __ut_81 = __ut_80.bytes;
@@ -1972,6 +1988,7 @@ export class Contract {
 						return __out;
 					})() }
 				});
+				__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeOpaqueUint8Array, __wres_4);
 				const __h1040000 = __wres_4;
 				const __w1040000 = 0n;
 				__w200 = __w1040000;
@@ -2030,18 +2047,22 @@ export class Contract {
 					})() }
 				});
 				const __ut_84 = __wres_5;
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			zerocash_mint: (context) => {
+			zerocash_mint: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				let __w1 = 0n;
 				let __w2 = 0n;
 				let __w3 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.context$new_coin_info, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["nonce", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])], ["opening", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]]), __wres_1);
 				const __ut_1 = __wres_1;
 				const __ut_2 = __ut_1.nonce;
 				const __ut_3 = __ut_2.bytes;
@@ -2058,6 +2079,7 @@ export class Contract {
 				let __w4 = 0n;
 				let __w5 = 0n;
 				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$zk_public_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]]), __wres_2);
 				const __ut_6 = __wres_2;
 				const __ut_7 = __ut_6.bytes;
 				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_7.subarray(31, 32));
@@ -2200,8 +2222,10 @@ export class Contract {
 						n: 2
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			}
@@ -2211,7 +2235,7 @@ export class Contract {
 			zerocash_mint: this.impureCircuits.zerocash_mint
 		};
 	}
-	initialState(context) {
+	async initialState(context) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -2312,13 +2336,13 @@ export type Witnesses<T> = {
 	context$encrypt(context: __compactRuntime.WitnessContext<Ledger, T>, pk: Uint8Array, coin: coin_info): [T, Uint8Array];
 };
 export type ImpureCircuits<T> = {
-	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): __compactRuntime.CircuitResults<T, []>;
-	zerocash_mint(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): Promise<__compactRuntime.CircuitResults<T, []>>;
+	zerocash_mint(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): __compactRuntime.CircuitResults<T, []>;
-	zerocash_mint(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
+	spend(context: __compactRuntime.CircuitContext<T>, dest_public_key: public_key, input_coin: coin_info): Promise<__compactRuntime.CircuitResults<T, []>>;
+	zerocash_mint(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {};
 export declare const pureCircuits: PureCircuits;
@@ -2331,7 +2355,7 @@ export declare class Contract<
 	circuits: Circuits<T>;
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W);
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
+	initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly spend: {

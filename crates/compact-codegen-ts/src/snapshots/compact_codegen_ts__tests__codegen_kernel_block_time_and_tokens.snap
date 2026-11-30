@@ -97,17 +97,17 @@ type CoinPreimage = {
 };
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean>;
-	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): __compactRuntime.CircuitResults<T, ShieldedCoinInfo>;
-	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): __compactRuntime.CircuitResults<T, [Uint8Array, bigint]>;
-	inspect_caller(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>;
+	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): Promise<__compactRuntime.CircuitResults<T, ShieldedCoinInfo>>;
+	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): Promise<__compactRuntime.CircuitResults<T, [Uint8Array, bigint]>>;
+	inspect_caller(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean>;
-	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): __compactRuntime.CircuitResults<T, ShieldedCoinInfo>;
-	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): __compactRuntime.CircuitResults<T, [Uint8Array, bigint]>;
-	inspect_caller(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>;
+	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): Promise<__compactRuntime.CircuitResults<T, ShieldedCoinInfo>>;
+	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): Promise<__compactRuntime.CircuitResults<T, [Uint8Array, bigint]>>;
+	inspect_caller(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>>;
 };
 export type Ledger = {
 	readonly deadline: bigint;
@@ -130,9 +130,10 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			check_time_window: (context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean> => {
+			check_time_window: async (context: __compactRuntime.CircuitContext<T>, now_bound: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = now_bound;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8)]), [now_bound]);
 				__compactRuntime.assert(__w0 < 1n << 64n, "integer out of range");
 				let __w1 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -338,12 +339,14 @@ export class Contract<
 					__w9 = __compactRuntime.leBytesToBigInt(__la_6_0_1.subarray(0, 1));
 				}
 				const __w10 = __w8 !== 0n ? __w9 : 0n;
+				const __result = __w10 !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: __w10 !== 0n,
+					result: __result,
 					context
 				};
 			},
-			mint_shielded_reward: (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): __compactRuntime.CircuitResults<T, ShieldedCoinInfo> => {
+			mint_shielded_reward: async (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): Promise<__compactRuntime.CircuitResults<T, ShieldedCoinInfo>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = domain_sep;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -352,6 +355,15 @@ export class Contract<
 				const __ut_2 = seed;
 				const __w3 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(31, 32));
 				const __w4 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8),
+					new __compactRuntime.CompactTypeBytes(32)
+				]), [
+					domain_sep,
+					amount,
+					seed
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
@@ -360,6 +372,7 @@ export class Contract<
 				let __w5 = 0n;
 				let __w6 = 0n;
 				const __wres_1 = __compactRuntime.ownPublicKey(context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]]), __wres_1);
 				const __ut_3 = __wres_1;
 				const __ut_4 = __ut_3.bytes;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(31, 32));
@@ -598,26 +611,32 @@ export class Contract<
 					} }
 				]);
 				const __lreads_5 = __compactRuntime.queryLedger(context, ["ckpt"]);
+				const __result = {
+					nonce: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __out;
+					})(),
+					color: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+						return __out;
+					})(),
+					value: __w2
+				};
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeStruct([
+					["nonce", new __compactRuntime.CompactTypeBytes(32)],
+					["color", new __compactRuntime.CompactTypeBytes(32)],
+					["value", new __compactRuntime.CompactTypeUnsignedInteger((1n << 128n) - 1n, 16)]
+				]), __result);
 				return {
-					result: {
-						nonce: (() => {
-							const __out = new Uint8Array(32);
-							__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
-							__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
-							return __out;
-						})(),
-						color: (() => {
-							const __out = new Uint8Array(32);
-							__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
-							__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
-							return __out;
-						})(),
-						value: __w2
-					},
+					result: __result,
 					context
 				};
 			},
-			manage_unshielded: (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): __compactRuntime.CircuitResults<T, [Uint8Array, bigint]> => {
+			manage_unshielded: async (context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): Promise<__compactRuntime.CircuitResults<T, [Uint8Array, bigint]>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = domain_sep;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -627,6 +646,15 @@ export class Contract<
 				const __ut_3 = __ut_2.bytes;
 				const __w3 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
 				const __w4 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8),
+					new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])
+				]), [
+					domain_sep,
+					amount,
+					user
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
@@ -1508,18 +1536,21 @@ export class Contract<
 					} },
 					{ swap: { n: 0 } }
 				]);
+				const __result = [(() => {
+					const __out = new Uint8Array(32);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+					return __out;
+				})(), __w12];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32), new __compactRuntime.CompactTypeUnsignedInteger((1n << 128n) - 1n, 16)]), __result);
 				return {
-					result: [(() => {
-						const __out = new Uint8Array(32);
-						__out.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
-						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
-						return __out;
-					})(), __w12],
+					result: __result,
 					context
 				};
 			},
-			inspect_caller: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>> => {
+			inspect_caller: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				let __w1 = 0n;
 				let __w2 = 0n;
@@ -1661,25 +1692,31 @@ export class Contract<
 				__w3 = __compactRuntime.leBytesToBigInt(__la_1_0_3.subarray(0, 31));
 				__w4 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(31, 32));
 				__w5 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(0, 31));
+				const __result = {
+					is_some: __w0 !== 0n,
+					value: {
+						is_left: __w1 !== 0n,
+						left: { bytes: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+							return __out;
+						})() },
+						right: { bytes: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
+							return __out;
+						})() }
+					}
+				};
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([
+					["is_left", __compactRuntime.CompactTypeBoolean],
+					["left", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])],
+					["right", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]
+				])]]), __result);
 				return {
-					result: {
-						is_some: __w0 !== 0n,
-						value: {
-							is_left: __w1 !== 0n,
-							left: { bytes: (() => {
-								const __out = new Uint8Array(32);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
-								return __out;
-							})() },
-							right: { bytes: (() => {
-								const __out = new Uint8Array(32);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
-								return __out;
-							})() }
-						}
-					},
+					result: __result,
 					context
 				};
 			}
@@ -1691,7 +1728,7 @@ export class Contract<
 			inspect_caller: this.impureCircuits.inspect_caller
 		};
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>, unlock_time: bigint): __compactRuntime.ConstructorResult<T> {
+	async initialState(context: __compactRuntime.ConstructorContext<T>, unlock_time: bigint): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [{
@@ -1840,9 +1877,10 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			check_time_window: (context, now_bound) => {
+			check_time_window: async (context, now_bound) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = now_bound;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8)]), [now_bound]);
 				__compactRuntime.assert(__w0 < 1n << 64n, "integer out of range");
 				let __w1 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -2048,12 +2086,14 @@ export class Contract {
 					__w9 = __compactRuntime.leBytesToBigInt(__la_6_0_1.subarray(0, 1));
 				}
 				const __w10 = __w8 !== 0n ? __w9 : 0n;
+				const __result = __w10 !== 0n;
+				__compactRuntime.recordCircuitOutput(context, __compactRuntime.CompactTypeBoolean, __result);
 				return {
-					result: __w10 !== 0n,
+					result: __result,
 					context
 				};
 			},
-			mint_shielded_reward: (context, domain_sep, amount, seed) => {
+			mint_shielded_reward: async (context, domain_sep, amount, seed) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = domain_sep;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -2062,6 +2102,15 @@ export class Contract {
 				const __ut_2 = seed;
 				const __w3 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(31, 32));
 				const __w4 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8),
+					new __compactRuntime.CompactTypeBytes(32)
+				]), [
+					domain_sep,
+					amount,
+					seed
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
@@ -2070,6 +2119,7 @@ export class Contract {
 				let __w5 = 0n;
 				let __w6 = 0n;
 				const __wres_1 = __compactRuntime.ownPublicKey(context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]]), __wres_1);
 				const __ut_3 = __wres_1;
 				const __ut_4 = __ut_3.bytes;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_4.subarray(31, 32));
@@ -2308,26 +2358,32 @@ export class Contract {
 					} }
 				]);
 				const __lreads_5 = __compactRuntime.queryLedger(context, ["ckpt"]);
+				const __result = {
+					nonce: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
+						return __out;
+					})(),
+					color: (() => {
+						const __out = new Uint8Array(32);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
+						__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
+						return __out;
+					})(),
+					value: __w2
+				};
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeStruct([
+					["nonce", new __compactRuntime.CompactTypeBytes(32)],
+					["color", new __compactRuntime.CompactTypeBytes(32)],
+					["value", new __compactRuntime.CompactTypeUnsignedInteger((1n << 128n) - 1n, 16)]
+				]), __result);
 				return {
-					result: {
-						nonce: (() => {
-							const __out = new Uint8Array(32);
-							__out.set(__compactRuntime.bigIntToLeBytes(__w9, 31), 0);
-							__out.set(__compactRuntime.bigIntToLeBytes(0n, 1), 31);
-							return __out;
-						})(),
-						color: (() => {
-							const __out = new Uint8Array(32);
-							__out.set(__compactRuntime.bigIntToLeBytes(__w13, 31), 0);
-							__out.set(__compactRuntime.bigIntToLeBytes(__w14, 1), 31);
-							return __out;
-						})(),
-						value: __w2
-					},
+					result: __result,
 					context
 				};
 			},
-			manage_unshielded: (context, domain_sep, amount, user) => {
+			manage_unshielded: async (context, domain_sep, amount, user) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = domain_sep;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
@@ -2337,6 +2393,15 @@ export class Contract {
 				const __ut_3 = __ut_2.bytes;
 				const __w3 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(31, 32));
 				const __w4 = __compactRuntime.leBytesToBigInt(__ut_3.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([
+					new __compactRuntime.CompactTypeBytes(32),
+					new __compactRuntime.CompactTypeUnsignedInteger((1n << 64n) - 1n, 8),
+					new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])
+				]), [
+					domain_sep,
+					amount,
+					user
+				]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				__compactRuntime.assert(__w2 < 1n << 64n, "integer out of range");
@@ -3218,18 +3283,21 @@ export class Contract {
 					} },
 					{ swap: { n: 0 } }
 				]);
+				const __result = [(() => {
+					const __out = new Uint8Array(32);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
+					__out.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
+					return __out;
+				})(), __w12];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32), new __compactRuntime.CompactTypeUnsignedInteger((1n << 128n) - 1n, 16)]), __result);
 				return {
-					result: [(() => {
-						const __out = new Uint8Array(32);
-						__out.set(__compactRuntime.bigIntToLeBytes(__w8, 31), 0);
-						__out.set(__compactRuntime.bigIntToLeBytes(__w9, 1), 31);
-						return __out;
-					})(), __w12],
+					result: __result,
 					context
 				};
 			},
-			inspect_caller: (context) => {
+			inspect_caller: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				let __w1 = 0n;
 				let __w2 = 0n;
@@ -3371,25 +3439,31 @@ export class Contract {
 				__w3 = __compactRuntime.leBytesToBigInt(__la_1_0_3.subarray(0, 31));
 				__w4 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(31, 32));
 				__w5 = __compactRuntime.leBytesToBigInt(__la_1_0_4.subarray(0, 31));
+				const __result = {
+					is_some: __w0 !== 0n,
+					value: {
+						is_left: __w1 !== 0n,
+						left: { bytes: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
+							return __out;
+						})() },
+						right: { bytes: (() => {
+							const __out = new Uint8Array(32);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
+							__out.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
+							return __out;
+						})() }
+					}
+				};
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([
+					["is_left", __compactRuntime.CompactTypeBoolean],
+					["left", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])],
+					["right", new __compactRuntime.CompactTypeStruct([["bytes", new __compactRuntime.CompactTypeBytes(32)]])]
+				])]]), __result);
 				return {
-					result: {
-						is_some: __w0 !== 0n,
-						value: {
-							is_left: __w1 !== 0n,
-							left: { bytes: (() => {
-								const __out = new Uint8Array(32);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w3, 31), 0);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w2, 1), 31);
-								return __out;
-							})() },
-							right: { bytes: (() => {
-								const __out = new Uint8Array(32);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w5, 31), 0);
-								__out.set(__compactRuntime.bigIntToLeBytes(__w4, 1), 31);
-								return __out;
-							})() }
-						}
-					},
+					result: __result,
 					context
 				};
 			}
@@ -3401,7 +3475,7 @@ export class Contract {
 			inspect_caller: this.impureCircuits.inspect_caller
 		};
 	}
-	initialState(context, unlock_time) {
+	async initialState(context, unlock_time) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [{
@@ -3544,17 +3618,17 @@ export type ShieldedSendResult = {
 };
 export type Witnesses<T> = {};
 export type ImpureCircuits<T> = {
-	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean>;
-	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): __compactRuntime.CircuitResults<T, ShieldedCoinInfo>;
-	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): __compactRuntime.CircuitResults<T, [Uint8Array, bigint]>;
-	inspect_caller(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>;
+	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): Promise<__compactRuntime.CircuitResults<T, ShieldedCoinInfo>>;
+	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): Promise<__compactRuntime.CircuitResults<T, [Uint8Array, bigint]>>;
+	inspect_caller(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): __compactRuntime.CircuitResults<T, boolean>;
-	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): __compactRuntime.CircuitResults<T, ShieldedCoinInfo>;
-	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): __compactRuntime.CircuitResults<T, [Uint8Array, bigint]>;
-	inspect_caller(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>;
+	check_time_window(context: __compactRuntime.CircuitContext<T>, now_bound: bigint): Promise<__compactRuntime.CircuitResults<T, boolean>>;
+	mint_shielded_reward(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, seed: Uint8Array): Promise<__compactRuntime.CircuitResults<T, ShieldedCoinInfo>>;
+	manage_unshielded(context: __compactRuntime.CircuitContext<T>, domain_sep: Uint8Array, amount: bigint, user: UserAddress): Promise<__compactRuntime.CircuitResults<T, [Uint8Array, bigint]>>;
+	inspect_caller(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, Maybe<Either<ContractAddress, UserAddress>>>>;
 };
 export type Ledger = {
 	readonly deadline: bigint;
@@ -3570,7 +3644,7 @@ export declare class Contract<
 	circuits: Circuits<T>;
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W);
-	initialState(context: __compactRuntime.ConstructorContext<T>, unlock_time: bigint): __compactRuntime.ConstructorResult<T>;
+	initialState(context: __compactRuntime.ConstructorContext<T>, unlock_time: bigint): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly check_time_window: {

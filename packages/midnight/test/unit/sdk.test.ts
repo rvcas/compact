@@ -138,7 +138,7 @@ describe("@rvcas/midnight/compact", () => {
     expect(() => assert(false, "boom")).toThrow("failed assert: boom");
   });
 
-  test("executes Impact VM counter identically on both native (napi-rs) and WASM engines with zero setup", () => {
+  test("executes Impact VM counter identically on both native (napi-rs) and WASM engines with zero setup", async () => {
     for (const [runtime, makeSimulator] of [
       [compactNode, createNodeSimulator],
       [compactWasm, createWasmSimulator],
@@ -146,9 +146,9 @@ describe("@rvcas/midnight/compact", () => {
       const contract = {
         witnesses: {},
         impureCircuits: {
-          increment(
+          async increment(
             context: compactNode.CircuitContext<Record<string, never>>,
-          ): compactNode.CircuitResults<Record<string, never>, []> {
+          ): Promise<compactNode.CircuitResults<Record<string, never>, []>> {
             runtime.queryLedger(context, [
               { idx: { cached: false, pushPath: true, path: 0 } },
               { addi: { immediate: 1 } },
@@ -157,27 +157,27 @@ describe("@rvcas/midnight/compact", () => {
             return { result: [], context };
           },
         },
-        initialState(
+        async initialState(
           context: compactNode.ConstructorContext<Record<string, never>>,
-        ): compactNode.ConstructorResult<Record<string, never>> {
+        ): Promise<compactNode.ConstructorResult<Record<string, never>>> {
           return runtime.emptyContractState(context);
         },
       };
 
       // Zero `engine` option needed — conditional export entries auto-bind native/WASM.
-      const sim = makeSimulator({
+      const sim = await makeSimulator({
         contract,
         ledger: (state: compactNode.StateValue) => ({ round: runtime.decodeCounter(state, 0) }),
         initialPrivateState: {},
       });
 
       expect(sim.getLedger().round).toBe(0n);
-      const s1 = sim.call("increment");
+      const s1 = await sim.call("increment");
       expect(s1.ledger.round).toBe(1n);
       expect(s1.gas.computeTimePs).toBeGreaterThan(0n);
       expect(s1.preimageBytes.length).toBeGreaterThan(0);
 
-      const s2 = sim.call("increment");
+      const s2 = await sim.call("increment");
       expect(s2.ledger.round).toBe(2n);
     }
   });

@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { ContractDirectory } from "./client.js";
 import type { CompiledKeys, ProveResult, ProvenTx } from "./engine.js";
 
 /** Target Midnight network environment. */
@@ -23,6 +24,12 @@ export interface ProvingKeyMaterial {
   readonly proverKey: Uint8Array;
   readonly verifierKey: Uint8Array;
   readonly ir: Uint8Array;
+}
+
+/** Key material registered under a call's key location (`${addressHex}/${circuitId}`). */
+export interface KeyRegistration {
+  readonly keyLocation: string;
+  readonly material: ProvingKeyMaterial;
 }
 
 /** Per-circuit asset URLs (e.g. bundler-hashed `new URL(..., import.meta.url)` emitted by `compact build`). */
@@ -91,7 +98,9 @@ export interface ProverHandle extends ProofProvider {
   insertParams(k: number, rawBytes: Uint8Array): void;
   registerKeys(circuitId: string, material: ProvingKeyMaterial): void;
   getVerifierKey(circuitId: string): Promise<Uint8Array>;
-  proveTx(unprovenTxBytes: Uint8Array, circuitIds?: readonly string[]): Promise<ProvenTx>;
+  getKeyMaterial(circuitId: string): Promise<ProvingKeyMaterial>;
+  /** Prove every call in an unproven transaction, registering `keys` first. */
+  proveTx(unprovenTxBytes: Uint8Array, keys?: readonly KeyRegistration[]): Promise<ProvenTx>;
 }
 
 /** Local storage provider for private contract state and contract signing keys. */
@@ -134,6 +143,8 @@ export interface MidnightProvider {
 /** Combined read + submit network provider (e.g. local dev ledger or indexer + node RPC). */
 export interface NetworkProvider extends PublicDataProvider, MidnightProvider {
   readonly networkId?: string;
+  /** Contracts callable cross-contract (e.g. `LocalNetwork` deployments). */
+  readonly contracts?: ContractDirectory;
 }
 
 /** Full bundle of providers required for live network interactions. */
@@ -352,8 +363,15 @@ export function createLazyProver(load: () => Promise<ProverHandle>): ProverHandl
       return (await getProver()).getVerifierKey(circuitId);
     },
 
-    async proveTx(unprovenTxBytes: Uint8Array, circuitIds?: readonly string[]): Promise<ProvenTx> {
-      return (await getProver()).proveTx(unprovenTxBytes, circuitIds);
+    async getKeyMaterial(circuitId: string): Promise<ProvingKeyMaterial> {
+      return (await getProver()).getKeyMaterial(circuitId);
+    },
+
+    async proveTx(
+      unprovenTxBytes: Uint8Array,
+      keys?: readonly KeyRegistration[],
+    ): Promise<ProvenTx> {
+      return (await getProver()).proveTx(unprovenTxBytes, keys);
     },
   };
 }

@@ -31,6 +31,7 @@ use midnight_base_crypto::data_provider::{FetchMode, MidnightDataProvider, Outpu
 use midnight_base_crypto::fab::AlignedValue;
 use midnight_curves::Bls12;
 use midnight_onchain_runtime::ops::Op;
+use midnight_proofs::poly::commitment::Params;
 use midnight_proofs::poly::kzg::params::ParamsKZG;
 use midnight_proofs::utils::SerdeFormat;
 use midnight_serialize::{tagged_deserialize, tagged_serialize};
@@ -176,10 +177,36 @@ pub fn verify_proof(
         .map_err(|e| MidnightError::Verification(e.to_string()))
 }
 
+/// Largest `k` Midnight publishes params for (`bls_midnight_2p25`).
+pub const MAX_TEST_PARAMS_K: u8 = 25;
+
 /// Generate an insecure random KZG SRS of degree `k` (`2^k` rows) serialized in `ParamsProver`
 /// raw format. Intended strictly for offline testing and local simulation.
 pub fn generate_unsafe_test_params(k: u8) -> Result<Vec<u8>, MidnightError> {
+    if k > MAX_TEST_PARAMS_K {
+        return Err(MidnightError::TestParamsDegree(k));
+    }
     let params = ParamsKZG::<Bls12>::unsafe_setup(u32::from(k), OsRng);
+    let mut buf = Vec::new();
+    params
+        .write_custom(&mut buf, SerdeFormat::RawBytesUnchecked)
+        .map_err(|e| MidnightError::Serialization(e.to_string()))?;
+    Ok(buf)
+}
+
+/// Downsize [`generate_unsafe_test_params`] output to degree `k`; params downsized from one SRS
+/// share a single verifier.
+pub fn downsize_test_srs(srs_bytes: &[u8], k: u8) -> Result<Vec<u8>, MidnightError> {
+    let mut params =
+        ParamsKZG::<Bls12>::read_custom(&mut &srs_bytes[..], SerdeFormat::RawBytesUnchecked)
+            .map_err(|e| MidnightError::DataProvider(format!("invalid test SRS: {e}")))?;
+    let max_k = params.max_k();
+    if u32::from(k) > max_k {
+        return Err(MidnightError::DataProvider(format!(
+            "test SRS has degree {max_k}, cannot downsize to k={k}"
+        )));
+    }
+    params.downsize(u32::from(k));
     let mut buf = Vec::new();
     params
         .write_custom(&mut buf, SerdeFormat::RawBytesUnchecked)

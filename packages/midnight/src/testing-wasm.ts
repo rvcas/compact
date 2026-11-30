@@ -23,26 +23,39 @@ import { wasmEngine } from "./wasm.js";
 import {
   createContractSimulator as baseCreateContractSimulator,
   createLocalNetwork as baseCreateLocalNetwork,
+  createSimulatedContracts,
+  createTestSrs as baseCreateTestSrs,
   type CompiledContract,
   type ContractSimulator,
   type LocalNetwork,
   type LocalNetworkOptions,
+  type SimulatedContracts,
   type SimulationCallResult,
+  type TestSrs,
 } from "./testing.js";
 import type { CircuitContext, CircuitResults, StateValue } from "./compact.js";
 import type { MidnightEngine } from "./engine.js";
+
+export { createSimulatedContracts };
 
 export type {
   CompiledContract,
   ContractSimulator,
   LocalNetwork,
   LocalNetworkOptions,
+  SimulatedContracts,
   SimulationCallResult,
+  TestSrs,
 };
 
 /** Create a zero-Docker in-memory Midnight v9 ledger network backed by WebAssembly. */
 export function createLocalNetwork(options: LocalNetworkOptions = {}): LocalNetwork {
   return baseCreateLocalNetwork({ ...options, engine: options.engine ?? wasmEngine });
+}
+
+/** Generate an insecure throwaway test SRS using the WebAssembly engine (tests only). */
+export function createTestSrs(maxK: number): TestSrs {
+  return baseCreateTestSrs(maxK, wasmEngine);
 }
 
 /** Create an in-memory simulator backed by the WebAssembly engine by default. */
@@ -52,7 +65,7 @@ export function createContractSimulator<
   L,
   C extends Record<
     string,
-    (context: CircuitContext<PS>, ...args: any[]) => CircuitResults<PS, any>
+    (context: CircuitContext<PS>, ...args: any[]) => Promise<CircuitResults<PS, any>>
   >,
 >(options: {
   contract: CompiledContract<PS, W, C>;
@@ -63,6 +76,7 @@ export function createContractSimulator<
   contractAddress?: Uint8Array;
   coinPublicKey?: Uint8Array;
   engine?: MidnightEngine;
-}): ContractSimulator<PS, L, C> {
+  contracts?: SimulatedContracts;
+}): Promise<ContractSimulator<PS, L, C>> {
   return baseCreateContractSimulator({ ...options, engine: options.engine ?? wasmEngine });
 }

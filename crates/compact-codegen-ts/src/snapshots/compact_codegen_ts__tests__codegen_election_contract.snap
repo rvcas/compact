@@ -150,19 +150,19 @@ export type Witnesses<T> = {
 	context$committed_votes$path_of(context: __compactRuntime.WitnessContext<Ledger, T>, cm: Uint8Array): [T, Maybe<__compactRuntime.MerkleTreePath<Uint8Array>>];
 };
 export type ImpureCircuits<T> = {
-	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): __compactRuntime.CircuitResults<T, []>;
-	vote$reveal(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	advance(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): __compactRuntime.CircuitResults<T, []>;
-	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): __compactRuntime.CircuitResults<T, []>;
+	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): Promise<__compactRuntime.CircuitResults<T, []>>;
+	vote$reveal(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	advance(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): Promise<__compactRuntime.CircuitResults<T, []>>;
+	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): __compactRuntime.CircuitResults<T, []>;
-	vote$reveal(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	advance(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): __compactRuntime.CircuitResults<T, []>;
-	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): __compactRuntime.CircuitResults<T, []>;
+	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): Promise<__compactRuntime.CircuitResults<T, []>>;
+	vote$reveal(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	advance(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): Promise<__compactRuntime.CircuitResults<T, []>>;
+	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {};
 export const pureCircuits: PureCircuits = {};
@@ -179,9 +179,10 @@ export class Contract<
 	constructor(witnesses: W) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			vote$commit: (context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): __compactRuntime.CircuitResults<T, []> => {
+			vote$commit: async (context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = BigInt(ballot);
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeEnum]), [ballot]);
 				__compactRuntime.assert(__w0 === 0n || __w0 === 1n, "expected boolean value");
 				let __w1 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -202,6 +203,7 @@ export class Contract<
 				let __w3 = 0n;
 				if (__w2 !== 0n) {
 					const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$state, context);
+					__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeEnum, __wres_1);
 					const __w1010000 = BigInt(__wres_1);
 					__w3 = __w1010000;
 				}
@@ -213,6 +215,7 @@ export class Contract<
 				let __w6 = 0n;
 				let __w7 = 0n;
 				const __wres_3 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_3);
 				const __ut_2 = __wres_3;
 				const __w1030000 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(31, 32));
 				const __w1030001 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(0, 31));
@@ -312,6 +315,7 @@ export class Contract<
 					__out.set(__compactRuntime.bigIntToLeBytes(__w15, 1), 31);
 					return __out;
 				})());
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeBytes(32)], ["path", new __compactRuntime.CompactTypeVector(10, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]])]]), __wres_4);
 				const __ut_3 = __wres_4;
 				const __w1040000 = __ut_3.is_some ? 1n : 0n;
 				const __ut_4 = __ut_3.value;
@@ -592,13 +596,16 @@ export class Contract<
 				]);
 				const __wres_5 = __compactRuntime.callWitness(this.witnesses.private$state$advance, context);
 				const __ut_27 = __wres_5;
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			vote$reveal: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+			vote$reveal: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ dup: { n: 0 } },
@@ -618,6 +625,7 @@ export class Contract<
 				let __w2 = 0n;
 				if (__w1 !== 0n) {
 					const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$state, context);
+					__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeEnum, __wres_1);
 					const __w1010000 = BigInt(__wres_1);
 					__w2 = __w1010000;
 				}
@@ -627,6 +635,7 @@ export class Contract<
 				let __w5 = 0n;
 				let __w6 = 0n;
 				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_2);
 				const __ut_1 = __wres_2;
 				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
@@ -686,6 +695,7 @@ export class Contract<
 				__compactRuntime.assert(__w11 === 1n, "Attempted to double vote");
 				let __w12 = 0n;
 				const __wres_3 = __compactRuntime.callWitness(this.witnesses.private$vote, context);
+				__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeEnum, __wres_3);
 				const __w1030000 = BigInt(__wres_3);
 				__w12 = __w1030000;
 				const __w13 = __w12 === 0n ? 1n : 0n;
@@ -732,6 +742,7 @@ export class Contract<
 					__out.set(__compactRuntime.bigIntToLeBytes(__w17, 1), 31);
 					return __out;
 				})());
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeBytes(32)], ["path", new __compactRuntime.CompactTypeVector(10, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]])]]), __wres_4);
 				const __ut_2 = __wres_4;
 				const __w1040000 = __ut_2.is_some ? 1n : 0n;
 				const __ut_3 = __ut_2.value;
@@ -957,16 +968,20 @@ export class Contract<
 				]);
 				const __wres_5 = __compactRuntime.callWitness(this.witnesses.private$state$advance, context);
 				const __ut_26 = __wres_5;
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			advance: (context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []> => {
+			advance: async (context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				let __w1 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_1);
 				const __ut_1 = __wres_1;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
@@ -1088,18 +1103,22 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			set_topic: (context: __compactRuntime.CircuitContext<T>, t: string): __compactRuntime.CircuitResults<T, []> => {
+			set_topic: async (context: __compactRuntime.CircuitContext<T>, t: string): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __h0 = t;
 				const __w0 = 0n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeOpaqueString]), [t]);
 				let __w1 = 0n;
 				let __w2 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_1);
 				const __ut_1 = __wres_1;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
@@ -1205,16 +1224,19 @@ export class Contract<
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			add_voter: (context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): __compactRuntime.CircuitResults<T, []> => {
+			add_voter: async (context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): Promise<__compactRuntime.CircuitResults<T, []>> => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = pk;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32)]), [pk]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				let __w2 = 0n;
@@ -1246,6 +1268,7 @@ export class Contract<
 					__out.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
 					return __out;
 				})());
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeBytes(32)], ["path", new __compactRuntime.CompactTypeVector(10, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]])]]), __wres_1);
 				const __ut_2 = __wres_1;
 				const __w1010000 = __ut_2.is_some ? 1n : 0n;
 				const __ut_3 = __ut_2.value;
@@ -1321,6 +1344,7 @@ export class Contract<
 				let __w26 = 0n;
 				let __w27 = 0n;
 				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_2);
 				const __ut_26 = __wres_2;
 				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_26.subarray(31, 32));
 				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_26.subarray(0, 31));
@@ -1446,8 +1470,10 @@ export class Contract<
 						n: 2
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			}
@@ -1460,7 +1486,7 @@ export class Contract<
 			add_voter: this.impureCircuits.add_voter
 		};
 	}
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T> {
+	async initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>> {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -1697,9 +1723,10 @@ export class Contract {
 	constructor(witnesses) {
 		this.witnesses = witnesses;
 		this.impureCircuits = {
-			vote$commit: (context, ballot) => {
+			vote$commit: async (context, ballot) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __w0 = BigInt(ballot);
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeEnum]), [ballot]);
 				__compactRuntime.assert(__w0 === 0n || __w0 === 1n, "expected boolean value");
 				let __w1 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
@@ -1720,6 +1747,7 @@ export class Contract {
 				let __w3 = 0n;
 				if (__w2 !== 0n) {
 					const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$state, context);
+					__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeEnum, __wres_1);
 					const __w1010000 = BigInt(__wres_1);
 					__w3 = __w1010000;
 				}
@@ -1731,6 +1759,7 @@ export class Contract {
 				let __w6 = 0n;
 				let __w7 = 0n;
 				const __wres_3 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_3);
 				const __ut_2 = __wres_3;
 				const __w1030000 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(31, 32));
 				const __w1030001 = __compactRuntime.leBytesToBigInt(__ut_2.subarray(0, 31));
@@ -1830,6 +1859,7 @@ export class Contract {
 					__out.set(__compactRuntime.bigIntToLeBytes(__w15, 1), 31);
 					return __out;
 				})());
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeBytes(32)], ["path", new __compactRuntime.CompactTypeVector(10, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]])]]), __wres_4);
 				const __ut_3 = __wres_4;
 				const __w1040000 = __ut_3.is_some ? 1n : 0n;
 				const __ut_4 = __ut_3.value;
@@ -2110,13 +2140,16 @@ export class Contract {
 				]);
 				const __wres_5 = __compactRuntime.callWitness(this.witnesses.private$state$advance, context);
 				const __ut_27 = __wres_5;
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			vote$reveal: (context) => {
+			vote$reveal: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				const __lreads_1 = __compactRuntime.queryLedger(context, [
 					{ dup: { n: 0 } },
@@ -2136,6 +2169,7 @@ export class Contract {
 				let __w2 = 0n;
 				if (__w1 !== 0n) {
 					const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$state, context);
+					__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeEnum, __wres_1);
 					const __w1010000 = BigInt(__wres_1);
 					__w2 = __w1010000;
 				}
@@ -2145,6 +2179,7 @@ export class Contract {
 				let __w5 = 0n;
 				let __w6 = 0n;
 				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_2);
 				const __ut_1 = __wres_2;
 				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
@@ -2204,6 +2239,7 @@ export class Contract {
 				__compactRuntime.assert(__w11 === 1n, "Attempted to double vote");
 				let __w12 = 0n;
 				const __wres_3 = __compactRuntime.callWitness(this.witnesses.private$vote, context);
+				__compactRuntime.recordPrivateOutput(context, __compactRuntime.CompactTypeEnum, __wres_3);
 				const __w1030000 = BigInt(__wres_3);
 				__w12 = __w1030000;
 				const __w13 = __w12 === 0n ? 1n : 0n;
@@ -2250,6 +2286,7 @@ export class Contract {
 					__out.set(__compactRuntime.bigIntToLeBytes(__w17, 1), 31);
 					return __out;
 				})());
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeBytes(32)], ["path", new __compactRuntime.CompactTypeVector(10, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]])]]), __wres_4);
 				const __ut_2 = __wres_4;
 				const __w1040000 = __ut_2.is_some ? 1n : 0n;
 				const __ut_3 = __ut_2.value;
@@ -2475,16 +2512,20 @@ export class Contract {
 				]);
 				const __wres_5 = __compactRuntime.callWitness(this.witnesses.private$state$advance, context);
 				const __ut_26 = __wres_5;
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			advance: (context) => {
+			advance: async (context) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([]), []);
 				let __w0 = 0n;
 				let __w1 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_1);
 				const __ut_1 = __wres_1;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
@@ -2606,18 +2647,22 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			set_topic: (context, t) => {
+			set_topic: async (context, t) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __h0 = t;
 				const __w0 = 0n;
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([__compactRuntime.CompactTypeOpaqueString]), [t]);
 				let __w1 = 0n;
 				let __w2 = 0n;
 				const __wres_1 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_1);
 				const __ut_1 = __wres_1;
 				const __w1010000 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1010001 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
@@ -2723,16 +2768,19 @@ export class Contract {
 						n: 1
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			},
-			add_voter: (context, pk) => {
+			add_voter: async (context, pk) => {
 				const __mod = __compactRuntime.MAX_FIELD + 1n;
 				const __ut_1 = pk;
 				const __w0 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(31, 32));
 				const __w1 = __compactRuntime.leBytesToBigInt(__ut_1.subarray(0, 31));
+				__compactRuntime.recordCircuitInput(context, new __compactRuntime.CompactTypeTuple([new __compactRuntime.CompactTypeBytes(32)]), [pk]);
 				__compactRuntime.assert(__w0 < 1n << 8n, "integer out of range");
 				__compactRuntime.assert(__w1 < 1n << 248n, "integer out of range");
 				let __w2 = 0n;
@@ -2764,6 +2812,7 @@ export class Contract {
 					__out.set(__compactRuntime.bigIntToLeBytes(__w0, 1), 31);
 					return __out;
 				})());
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeStruct([["is_some", __compactRuntime.CompactTypeBoolean], ["value", new __compactRuntime.CompactTypeStruct([["leaf", new __compactRuntime.CompactTypeBytes(32)], ["path", new __compactRuntime.CompactTypeVector(10, new __compactRuntime.CompactTypeStruct([["sibling", new __compactRuntime.CompactTypeStruct([["field", __compactRuntime.CompactTypeField]])], ["goes_left", __compactRuntime.CompactTypeBoolean]]))]])]]), __wres_1);
 				const __ut_2 = __wres_1;
 				const __w1010000 = __ut_2.is_some ? 1n : 0n;
 				const __ut_3 = __ut_2.value;
@@ -2839,6 +2888,7 @@ export class Contract {
 				let __w26 = 0n;
 				let __w27 = 0n;
 				const __wres_2 = __compactRuntime.callWitness(this.witnesses.private$secret_key, context);
+				__compactRuntime.recordPrivateOutput(context, new __compactRuntime.CompactTypeBytes(32), __wres_2);
 				const __ut_26 = __wres_2;
 				const __w1020000 = __compactRuntime.leBytesToBigInt(__ut_26.subarray(31, 32));
 				const __w1020001 = __compactRuntime.leBytesToBigInt(__ut_26.subarray(0, 31));
@@ -2964,8 +3014,10 @@ export class Contract {
 						n: 2
 					} }
 				]);
+				const __result = [];
+				__compactRuntime.recordCircuitOutput(context, new __compactRuntime.CompactTypeTuple([]), __result);
 				return {
-					result: [],
+					result: __result,
 					context
 				};
 			}
@@ -2978,7 +3030,7 @@ export class Contract {
 			add_voter: this.impureCircuits.add_voter
 		};
 	}
-	initialState(context) {
+	async initialState(context) {
 		__compactRuntime.initContractState(context, {
 			tag: "array",
 			content: [
@@ -3183,19 +3235,19 @@ export type Witnesses<T> = {
 	context$committed_votes$path_of(context: __compactRuntime.WitnessContext<Ledger, T>, cm: Uint8Array): [T, Maybe<__compactRuntime.MerkleTreePath<Uint8Array>>];
 };
 export type ImpureCircuits<T> = {
-	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): __compactRuntime.CircuitResults<T, []>;
-	vote$reveal(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	advance(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): __compactRuntime.CircuitResults<T, []>;
-	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): __compactRuntime.CircuitResults<T, []>;
+	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): Promise<__compactRuntime.CircuitResults<T, []>>;
+	vote$reveal(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	advance(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): Promise<__compactRuntime.CircuitResults<T, []>>;
+	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type PureCircuits = {};
 export type Circuits<T> = {
-	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): __compactRuntime.CircuitResults<T, []>;
-	vote$reveal(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	advance(context: __compactRuntime.CircuitContext<T>): __compactRuntime.CircuitResults<T, []>;
-	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): __compactRuntime.CircuitResults<T, []>;
-	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): __compactRuntime.CircuitResults<T, []>;
+	vote$commit(context: __compactRuntime.CircuitContext<T>, ballot: PermissibleVotes): Promise<__compactRuntime.CircuitResults<T, []>>;
+	vote$reveal(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	advance(context: __compactRuntime.CircuitContext<T>): Promise<__compactRuntime.CircuitResults<T, []>>;
+	set_topic(context: __compactRuntime.CircuitContext<T>, t: string): Promise<__compactRuntime.CircuitResults<T, []>>;
+	add_voter(context: __compactRuntime.CircuitContext<T>, pk: Uint8Array): Promise<__compactRuntime.CircuitResults<T, []>>;
 };
 export type Ledger = {};
 export declare const pureCircuits: PureCircuits;
@@ -3208,7 +3260,7 @@ export declare class Contract<
 	circuits: Circuits<T>;
 	impureCircuits: ImpureCircuits<T>;
 	constructor(witnesses: W);
-	initialState(context: __compactRuntime.ConstructorContext<T>): __compactRuntime.ConstructorResult<T>;
+	initialState(context: __compactRuntime.ConstructorContext<T>): Promise<__compactRuntime.ConstructorResult<T>>;
 }
 export declare const artifacts: {
 	readonly vote$commit: {

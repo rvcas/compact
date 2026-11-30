@@ -25,7 +25,9 @@ use midnight_core::prover::{
     self, ContractProofData, NativeProver, ProveOutput, build_contract_proof_preimage,
     serialize_preimage,
 };
-use midnight_core::tx::{self, CallTxInput, LocalLedger, ProvenTx};
+use midnight_core::tx::{
+    self, CallsTxInput, ContractCallInput, LocalLedger, ProofVerification, ProvenTx,
+};
 use midnight_core::vm::{
     self, VerifyOp, deserialize_state_value, empty_state_value, read_counter_at,
     serialize_state_value, state_value_array, state_value_counter,
@@ -45,6 +47,18 @@ fn to_32_bytes(slice: &[u8], label: &str) -> Result<[u8; 32]> {
             format!("expected 32 bytes for {label}, got {}", slice.len()),
         )
     })
+}
+
+/// Parse an optional `AlignedValue` JSON argument; absent means the unit value `()`.
+fn aligned_from_json(json: Option<String>, label: &str) -> Result<AlignedValue> {
+    match json {
+        Some(s) => serde_json::from_str(&s)
+            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid {label}: {e}"))),
+        None => Ok(AlignedValue {
+            value: Default::default(),
+            alignment: <()>::alignment(),
+        }),
+    }
 }
 
 /// Affine point on Midnight's embedded JubJub curve, coordinates encoded as 32-byte LE `Fr`.
@@ -242,6 +256,20 @@ pub fn sample_comm_comm_rand() -> Uint8Array {
     Uint8Array::new(crypto::fr_to_le_bytes(r).to_vec())
 }
 
+/// The communication commitment the ledger derives from `(input, output, rand)`.
+#[napi]
+pub fn communication_commitment(
+    input_json: Option<String>,
+    output_json: Option<String>,
+    comm_comm_rand: Uint8Array,
+) -> Result<Uint8Array> {
+    let input = aligned_from_json(input_json, "inputJson")?;
+    let output = aligned_from_json(output_json, "outputJson")?;
+    let rand = crypto::fr_from_le_bytes(comm_comm_rand.as_ref()).map_err(to_napi_err)?;
+    let comm = crypto::communication_commitment(input, output, rand);
+    Ok(Uint8Array::new(crypto::fr_to_le_bytes(comm).to_vec()))
+}
+
 #[napi]
 pub fn sample_signing_key() -> Result<Uint8Array> {
     let sk = crypto::sample_signing_key().map_err(to_napi_err)?;
@@ -310,14 +338,20 @@ pub fn read_counter_at_bytes(state_bytes: Uint8Array, index: u32) -> Result<BigI
     Ok(BigInt::from(val))
 }
 
+/// Run gather-mode ops at `address`; `caller` sets `kernel.caller` for a claimed callee.
 #[napi]
 pub fn query_gather_json(
     state_bytes: Uint8Array,
     address: Uint8Array,
     ops_json: String,
+    caller: Option<Uint8Array>,
 ) -> Result<VmQueryResultJs> {
     let addr = to_32_bytes(address.as_ref(), "contract address")?;
-    let out = vm::query_gather_json(state_bytes.as_ref(), addr, &ops_json).map_err(to_napi_err)?;
+    let caller = caller
+        .map(|c| to_32_bytes(c.as_ref(), "caller"))
+        .transpose()?;
+    let out = vm::query_gather_json(state_bytes.as_ref(), addr, caller, &ops_json)
+        .map_err(to_napi_err)?;
     let reads_json = serde_json::to_string(&out.reads)
         .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
     Ok(VmQueryResultJs {
@@ -351,20 +385,8 @@ pub fn json_ir_to_binary(json: String) -> Result<Uint8Array> {
 
 #[napi]
 pub fn build_contract_proof_preimage_bytes(input: BuildPreimageInputJs) -> Result<Uint8Array> {
-    let empty_aligned = || AlignedValue {
-        value: Default::default(),
-        alignment: <()>::alignment(),
-    };
-    let arg_in: AlignedValue = match input.input_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid inputJson: {e}")))?,
-        None => empty_aligned(),
-    };
-    let arg_out: AlignedValue = match input.output_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid outputJson: {e}")))?,
-        None => empty_aligned(),
-    };
+    let arg_in = aligned_from_json(input.input_json, "inputJson")?;
+    let arg_out = aligned_from_json(input.output_json, "outputJson")?;
     let private_outputs: Vec<AlignedValue> = match input.private_transcript_outputs_json {
         Some(s) => serde_json::from_str(&s).map_err(|e| {
             Error::new(
@@ -430,6 +452,15 @@ pub fn generate_unsafe_test_params(k: u32) -> Result<Uint8Array> {
     let k_u8 = u8::try_from(k)
         .map_err(|_| Error::new(Status::InvalidArg, format!("k out of range: {k}")))?;
     let bytes = prover::generate_unsafe_test_params(k_u8).map_err(to_napi_err)?;
+    Ok(Uint8Array::new(bytes))
+}
+
+/// Test-only: params for degree `k` cut from a `generateUnsafeTestParams` SRS.
+#[napi]
+pub fn downsize_test_srs(srs: Uint8Array, k: u32) -> Result<Uint8Array> {
+    let k = u8::try_from(k)
+        .map_err(|_| Error::new(Status::InvalidArg, format!("k out of range: {k}")))?;
+    let bytes = prover::downsize_test_srs(srs.as_ref(), k).map_err(to_napi_err)?;
     Ok(Uint8Array::new(bytes))
 }
 
@@ -658,9 +689,9 @@ pub struct ProvenTxJs {
     pub tx_hash: Uint8Array,
 }
 
+/// One contract call of a `buildCallsTx` transaction.
 #[napi(object)]
-pub struct BuildCallTxInputJs {
-    pub network_id: String,
+pub struct ContractCallTxInputJs {
     pub contract_address: Uint8Array,
     pub entry_point: String,
     pub contract_state_bytes: Uint8Array,
@@ -671,7 +702,14 @@ pub struct BuildCallTxInputJs {
     pub private_transcript_outputs_json: Option<String>,
     pub comm_comm_rand: Option<Uint8Array>,
     pub key_location: String,
+}
+
+/// `calls[0]` is the root caller; callees follow in call-tree pre-order.
+#[napi(object)]
+pub struct BuildCallsTxInputJs {
+    pub network_id: String,
     pub ttl_secs: BigInt,
+    pub calls: Vec<ContractCallTxInputJs>,
 }
 
 #[napi(object)]
@@ -730,30 +768,8 @@ pub fn build_deploy_tx(
     })
 }
 
-#[napi]
-pub fn build_call_tx(input: BuildCallTxInputJs) -> Result<Uint8Array> {
-    let (_, ttl, lossless) = input.ttl_secs.get_u64();
-    if !lossless {
-        return Err(Error::new(
-            Status::InvalidArg,
-            "ttlSecs must be a non-negative u64",
-        ));
-    }
-    let empty_aligned = || AlignedValue {
-        value: Default::default(),
-        alignment: <()>::alignment(),
-    };
-    let arg_in: AlignedValue = match input.input_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid inputJson: {e}")))?,
-        None => empty_aligned(),
-    };
-    let arg_out: AlignedValue = match input.output_json {
-        Some(s) => serde_json::from_str(&s)
-            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid outputJson: {e}")))?,
-        None => empty_aligned(),
-    };
-    let private_outputs: Vec<AlignedValue> = match input.private_transcript_outputs_json {
+fn contract_call_input(call: ContractCallTxInputJs) -> Result<ContractCallInput> {
+    let private_transcript_outputs: Vec<AlignedValue> = match call.private_transcript_outputs_json {
         Some(s) => serde_json::from_str(&s).map_err(|e| {
             Error::new(
                 Status::InvalidArg,
@@ -762,26 +778,44 @@ pub fn build_call_tx(input: BuildCallTxInputJs) -> Result<Uint8Array> {
         })?,
         None => Vec::new(),
     };
-    let verified_ops: Vec<VerifyOp> = serde_json::from_str(&input.verified_ops_json)
+    let verified_ops: Vec<VerifyOp> = serde_json::from_str(&call.verified_ops_json)
         .map_err(|e| Error::new(Status::InvalidArg, format!("invalid verifiedOpsJson: {e}")))?;
-    let comm_comm_rand = match input.comm_comm_rand {
+    let comm_comm_rand = match call.comm_comm_rand {
         Some(b) => crypto::fr_from_le_bytes(b.as_ref()).map_err(to_napi_err)?,
         None => crypto::sample_communication_commitment_randomness(),
     };
-    let addr = to_32_bytes(input.contract_address.as_ref(), "contractAddress")?;
-    let bytes = tx::build_call_tx(&CallTxInput {
-        network_id: input.network_id,
-        contract_address: addr,
-        entry_point: input.entry_point,
-        contract_state_bytes: input.contract_state_bytes.to_vec(),
-        verifier_key_bytes: input.verifier_key_bytes.to_vec(),
+    Ok(ContractCallInput {
+        contract_address: to_32_bytes(call.contract_address.as_ref(), "contractAddress")?,
+        entry_point: call.entry_point,
+        contract_state_bytes: call.contract_state_bytes.to_vec(),
+        verifier_key_bytes: call.verifier_key_bytes.to_vec(),
         verified_ops,
-        input: arg_in,
-        output: arg_out,
-        private_transcript_outputs: private_outputs,
+        input: aligned_from_json(call.input_json, "inputJson")?,
+        output: aligned_from_json(call.output_json, "outputJson")?,
+        private_transcript_outputs,
         comm_comm_rand,
-        key_location: input.key_location,
-        ttl_secs: ttl,
+        key_location: call.key_location,
+    })
+}
+
+#[napi]
+pub fn build_calls_tx(input: BuildCallsTxInputJs) -> Result<Uint8Array> {
+    let (_, ttl_secs, lossless) = input.ttl_secs.get_u64();
+    if !lossless {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "ttlSecs must be a non-negative u64",
+        ));
+    }
+    let calls = input
+        .calls
+        .into_iter()
+        .map(contract_call_input)
+        .collect::<Result<Vec<_>>>()?;
+    let bytes = tx::build_calls_tx(CallsTxInput {
+        network_id: input.network_id,
+        ttl_secs,
+        calls,
     })
     .map_err(to_napi_err)?;
     Ok(Uint8Array::new(bytes))
@@ -797,15 +831,27 @@ pub fn tx_hash(sealed_tx_bytes: Uint8Array) -> Result<Uint8Array> {
 #[napi]
 pub struct LocalLedgerHandle {
     inner: LocalLedger,
+    proofs: ProofVerification,
 }
 
 #[napi]
 impl LocalLedgerHandle {
+    /// With `testSrs`, contract proofs are verified against it and `verifyProofs` is ignored.
     #[napi(constructor)]
-    pub fn new(network_id: String) -> Self {
-        Self {
+    pub fn new(
+        network_id: String,
+        verify_proofs: bool,
+        test_srs: Option<Uint8Array>,
+    ) -> Result<Self> {
+        let proofs = match test_srs {
+            Some(srs) => ProofVerification::test_srs(srs.as_ref()).map_err(to_napi_err)?,
+            None if verify_proofs => ProofVerification::MidnightParams,
+            None => ProofVerification::Skip,
+        };
+        Ok(Self {
             inner: LocalLedger::new(network_id),
-        }
+            proofs,
+        })
     }
 
     #[napi]
@@ -813,7 +859,6 @@ impl LocalLedgerHandle {
         &self,
         sealed_tx_bytes: Uint8Array,
         now_secs: BigInt,
-        verify_proofs: bool,
         enforce_balancing: bool,
     ) -> Result<LocalApplyResultJs> {
         let (_, now, lossless) = now_secs.get_u64();
@@ -828,7 +873,7 @@ impl LocalLedgerHandle {
             .apply_tx(
                 sealed_tx_bytes.as_ref(),
                 now,
-                verify_proofs,
+                &self.proofs,
                 enforce_balancing,
             )
             .map_err(to_napi_err)?;
