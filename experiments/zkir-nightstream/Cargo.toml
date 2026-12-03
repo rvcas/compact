@@ -1,0 +1,56 @@
+# This file is part of Compact.
+# Copyright (C) 2025 Midnight Foundation
+# SPDX-License-Identifier: Apache-2.0
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[workspace]
+
+[package]
+name = "zkir-nightstream"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[features]
+default = []
+metal = ["nightstream/metal"]
+
+[dependencies]
+futures = "0.3"
+midnight-transient-crypto = "3.1"
+midnight-zkir = { git = "https://github.com/midnightntwrk/midnight-zkir.git", tag = "zkir-3.2.1" }
+neo-math = { git = "https://github.com/LFDT-Nightstream/Nightstream.git", rev = "ff21a0b2a4f47d38dd69bb1a156b3eb4e5243dd0" }
+neo-wasm = { git = "https://github.com/LFDT-Nightstream/Nightstream.git", rev = "ff21a0b2a4f47d38dd69bb1a156b3eb4e5243dd0" }
+nightstream = { git = "https://github.com/LFDT-Nightstream/Nightstream.git", rev = "ff21a0b2a4f47d38dd69bb1a156b3eb4e5243dd0" }
+p3-field = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+wasmparser = "0.240"
+wasmtime = { version = "51", default-features = false, features = [
+    "anyhow",
+    "async",
+    "component-model",
+    "cranelift",
+    "debug",
+    "gc",
+    "gc-null",
+    "runtime",
+] }
+
+[dev-dependencies]
+compact-circuit = { path = "../../crates/compact-circuit" }
+compact-codegen-zkir = { path = "../../crates/compact-codegen-zkir" }
+compact-parser = { path = "../../crates/compact-parser" }
+compact-sema = { path = "../../crates/compact-sema" }
+compact-span = { path = "../../crates/compact-span" }
