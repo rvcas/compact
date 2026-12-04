@@ -49,7 +49,8 @@ fn host_name(h: HostVar) -> String {
 /// Runtime `CompactType*` codec for a typed wire.
 pub(crate) fn wire_codec(wt: WireType) -> &'static str {
     match wt {
-        WireType::Native | WireType::JubjubScalar => "CompactTypeField",
+        WireType::Native => "CompactTypeField",
+        WireType::JubjubScalar => "CompactTypeJubjubScalar",
         WireType::JubjubPoint => "CompactTypeJubjubPoint",
         WireType::Secp256k1Point => "CompactTypeSecp256k1Point",
         WireType::Secp256r1Point => "CompactTypeSecp256r1Point",
@@ -68,19 +69,10 @@ fn native_encoding_codec(wt: WireType) -> Option<&'static str> {
     (wt.encoded_native_count() > 1).then(|| wire_codec(wt))
 }
 
-/// Runtime field with modular arithmetic (`add`, `mul`, `neg`, `inv`, `fromBytes`) for a
+/// Runtime codec with modular arithmetic (`add`, `mul`, `neg`, `inv`, `fromBytes`) for a
 /// non-native scalar wire type.
 fn field_arith(wt: WireType) -> Option<&'static str> {
-    match wt {
-        WireType::JubjubScalar => Some("JubjubScalarField"),
-        WireType::Secp256k1Base
-        | WireType::Secp256k1Scalar
-        | WireType::Secp256r1Base
-        | WireType::Secp256r1Scalar
-        | WireType::Curve25519Base
-        | WireType::Curve25519Scalar => Some(wire_codec(wt)),
-        _ => None,
-    }
+    (wt != WireType::Native && !wt.is_point()).then(|| wire_codec(wt))
 }
 
 fn val_wire_type(v: &CircuitVal, wire_types: &HashMap<u32, WireType>) -> WireType {

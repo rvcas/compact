@@ -170,7 +170,7 @@ export function convertBytesToField(bytes: Uint8Array): bigint {
 
 /** Compact `convertNumericToJubjubScalar(value)` helper: `value` reduced modulo the Jubjub order. */
 export function convertNumericToJubjubScalar(value: bigint): bigint {
-  return value % JubjubScalarField.modulus;
+  return value % CompactTypeJubjubScalar.modulus;
 }
 
 /** Canonical Midnight FAB value atom sequence (arrays of byte chunks). */
@@ -520,10 +520,28 @@ export class PrimeField {
   }
 }
 
-/** Compact `JubjubScalar` arithmetic, modulo the Jubjub subgroup order. */
-export const JubjubScalarField: PrimeField = new PrimeField(
-  0x0e7db4ea6533afa906673b0101343b00a6682093ccc81082d0970e5ed6f72cb7n,
-);
+/**
+ * Runtime codec for Compact `JubjubScalar`: encoded as one native `Field` (ZKIR's embedded-curve
+ * scalar), with arithmetic modulo the Jubjub subgroup order.
+ */
+export class CompactTypeJubjubScalarField extends PrimeField implements CompactType<bigint> {
+  alignment(): Alignment {
+    return CompactTypeField.alignment();
+  }
+
+  toValue(value: bigint): Value {
+    return CompactTypeField.toValue(value);
+  }
+
+  fromValue(value: Value): bigint {
+    return CompactTypeField.fromValue(value);
+  }
+}
+
+export const CompactTypeJubjubScalar: CompactTypeJubjubScalarField =
+  new CompactTypeJubjubScalarField(
+    0x0e7db4ea6533afa906673b0101343b00a6682093ccc81082d0970e5ed6f72cb7n,
+  );
 
 /**
  * Foreign (emulated) field codec and arithmetic. Encoded as midnight-circuits does: `(v - 1) mod p`
@@ -966,7 +984,7 @@ const JUBJUB_CURVE = new EdwardsCurve(
   "JubjubPoint",
   JUBJUB_BASE,
   JUBJUB_BASE.neg(JUBJUB_BASE.mul(10240n, JUBJUB_BASE.inv(10241n))),
-  JubjubScalarField.modulus,
+  CompactTypeJubjubScalar.modulus,
 );
 
 /** Runtime codec for Compact `Secp256k1Point`. */
