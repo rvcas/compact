@@ -34,11 +34,11 @@ import {
 } from "../../src/index-wasm.js";
 import {
   CompactTypeCurve25519Point,
+  CompactTypeJubjubScalar,
   CompactTypeCurve25519Scalar,
   CompactTypeSecp256k1Base,
   CompactTypeSecp256k1Point,
   CompactTypeSecp256r1Point,
-  JubjubScalarField,
   MAX_FIELD,
   ecAdd,
   ecMulGenerator,
@@ -631,7 +631,7 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
     const secp = CompactTypeSecp256k1Point;
     const p256 = CompactTypeSecp256r1Point;
     const ed = CompactTypeCurve25519Point;
-    const jubjubOrder = JubjubScalarField.modulus;
+    const jubjubOrder = CompactTypeJubjubScalar.modulus;
     try {
       // Independent vector: 2·G on secp256k1.
       expect(secp.add(secp.generator, secp.generator)).toEqual({
