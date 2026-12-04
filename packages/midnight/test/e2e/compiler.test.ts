@@ -33,8 +33,13 @@ import {
   deployContract as deployWasmContract,
 } from "../../src/index-wasm.js";
 import {
+  CompactTypeCurve25519Point,
+  CompactTypeJubjubScalar,
   CompactTypeCurve25519Scalar,
   CompactTypeSecp256k1Base,
+  CompactTypeSecp256k1Point,
+  CompactTypeSecp256r1Point,
+  MAX_FIELD,
   ecAdd,
   ecMulGenerator,
   type JubjubPoint,
@@ -615,6 +620,130 @@ describe("compiler <-> @rvcas/midnight e2e", () => {
         const reread = await sim.call("read_foreign");
         expect(reread.result).toEqual([SECP256K1_G, edL - 1n]);
         await expectProves(prover, reread.preimageBytes, "read_foreign");
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 600_000);
+
+  test("simulates curve-point arithmetic and equality, Jubjub scalars, and bytes-to-field casts as the circuits compute them (examples/curve_ops.compact) on both Node and WASM", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "midnight-sdk-curve-ops-"));
+    const secp = CompactTypeSecp256k1Point;
+    const p256 = CompactTypeSecp256r1Point;
+    const ed = CompactTypeCurve25519Point;
+    const jubjubOrder = CompactTypeJubjubScalar.modulus;
+    try {
+      // Independent vector: 2·G on secp256k1.
+      expect(secp.add(secp.generator, secp.generator)).toEqual({
+        x: 0xc6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5n,
+        y: 0x1ae168fea63dc339a3c58419466ceaeef7f632653266d0e1236431a950cfe52an,
+        identity: false,
+      });
+      for (const target of RUNTIME_TARGETS) {
+        const outDir = join(tmpRoot, target.label);
+        compileContract("examples/curve_ops.compact", outDir, target.bundleUrl);
+        const mod = (await import(pathToFileURL(join(outDir, "contract/index.js")).href)) as {
+          Contract: new (witnesses: Record<string, never>) => any;
+          ledger: (state: any) => unknown;
+          artifacts: ArtifactManifest;
+        };
+        const sim = await target.createSimulator({
+          contract: new mod.Contract({}),
+          ledger: mod.ledger,
+          initialPrivateState: {},
+        });
+        const prover = target.makeProver(mod, outDir);
+        // `check` re-runs the circuit in ZKIR on the recorded proof data and throws on any
+        // value that differs from the simulator's.
+        const checked = async (circuitId: string, ...args: unknown[]): Promise<unknown> => {
+          const call = await sim.call(circuitId, ...args);
+          await prover.check(call.preimageBytes, circuitId);
+          return call.result;
+        };
+
+        const g7 = secp.mulGenerator(7n);
+        expect(await checked("secp256k1_ops", 7n, secp.generator)).toEqual([
+          secp.mulGenerator(14n),
+          secp.mulGenerator(14n),
+          g7.x,
+          true,
+        ]);
+        expect(await checked("secp256k1_ops", 7n, secp.neg(secp.generator))).toEqual([
+          { x: 0n, y: 0n, identity: true },
+          secp.mulGenerator(14n),
+          g7.x,
+          false,
+        ]);
+        expect(await checked("secp256k1_ops", 7n, secp.mulGenerator(2n))).toEqual([
+          secp.mulGenerator(21n),
+          secp.mulGenerator(14n),
+          g7.x,
+          false,
+        ]);
+
+        expect(await checked("p256_ops", 5n, p256.generator)).toEqual([
+          p256.mulGenerator(10n),
+          false,
+        ]);
+        expect(await checked("p256_ops", 5n, p256.mulGenerator(5n))).toEqual([
+          p256.mulGenerator(30n),
+          true,
+        ]);
+        // A flagged identity with nonzero coordinates encodes, and so compares, as the identity.
+        expect(await checked("p256_ops", 0n, { x: 1n, y: 2n, identity: true })).toEqual([
+          { x: 0n, y: 0n, identity: true },
+          true,
+        ]);
+
+        const g9 = ed.mulGenerator(9n);
+        expect(await checked("ed25519_ops", 9n, ed.generator)).toEqual([
+          ed.mulGenerator(18n),
+          g9.x,
+          g9.y,
+          false,
+        ]);
+        expect(await checked("ed25519_ops", 9n, g9)).toEqual([
+          ed.mulGenerator(90n),
+          g9.x,
+          g9.y,
+          true,
+        ]);
+        expect(await checked("ed25519_ops", 0n, ed.generator)).toEqual([
+          { x: 0n, y: 1n },
+          0n,
+          1n,
+          false,
+        ]);
+
+        // Equal Jubjub points built separately are distinct JS objects.
+        const three = ecMulGenerator(3n);
+        expect(
+          await checked("jubjub_eq", three, ecAdd(ecMulGenerator(1n), ecMulGenerator(2n))),
+        ).toBe(true);
+        expect(await checked("jubjub_eq", three, ecMulGenerator(4n))).toBe(false);
+
+        // Jubjub scalars wrap at the Jubjub order, not the BLS12-381 modulus.
+        expect(await checked("jubjub_scalar_mul", jubjubOrder - 1n, 2n)).toBe(jubjubOrder - 2n);
+        expect(await checked("jubjub_scalar_mul", jubjubOrder + 5n, 3n)).toBe(15n);
+
+        // 2^256 - 1 = 2·(2^255 - 19) + 37.
+        expect(await checked("bytes_to_ed_base", new Uint8Array(32).fill(0xff))).toBe(37n);
+
+        // Constructed Jubjub points must pass the circuit's exact-coordinate subgroup check.
+        const six = ecMulGenerator(6n);
+        expect(await checked("jubjub_from_coordinates", six.x, six.y)).toEqual(six);
+        expect(await checked("jubjub_from_coordinates", 0n, 1n)).toEqual({ x: 0n, y: 1n });
+        // Off the curve; the identity's y with a wrong x of the same parity (ZKIR's off-chain
+        // decoding accepts it, the circuit does not); the order-2 point (0, -1).
+        for (const [x, y] of [
+          [1n, 1n],
+          [2n, 1n],
+          [0n, MAX_FIELD],
+        ]) {
+          await expect(sim.call("jubjub_from_coordinates", x, y)).rejects.toThrow(
+            "is not a JubjubPoint",
+          );
+        }
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });

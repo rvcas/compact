@@ -138,6 +138,27 @@ describe("@rvcas/midnight/compact", () => {
     expect(() => assert(false, "boom")).toThrow("failed assert: boom");
   });
 
+  test("rejects point coordinates outside the base field, even when they reduce to a valid point", () => {
+    const {
+      constructJubjubPoint,
+      CompactTypeSecp256k1Point,
+      CompactTypeCurve25519Point,
+      MAX_FIELD,
+    } = compactNode;
+    const jubjubP = MAX_FIELD + 1n;
+    expect(constructJubjubPoint(0n, 1n)).toEqual({ x: 0n, y: 1n });
+    expect(() => constructJubjubPoint(jubjubP, 1n)).toThrow("is not a JubjubPoint");
+    expect(() => constructJubjubPoint(0n, jubjubP + 1n)).toThrow("is not a JubjubPoint");
+
+    for (const curve of [CompactTypeSecp256k1Point, CompactTypeCurve25519Point]) {
+      const g = curve.generator;
+      const p = curve.baseField.modulus;
+      expect(curve.fromCoordinates(g.x, g.y)).toEqual(g);
+      expect(() => curve.fromCoordinates(g.x + p, g.y)).toThrow(`is not a ${curve.name}`);
+      expect(() => curve.fromCoordinates(g.x, g.y - p)).toThrow(`is not a ${curve.name}`);
+    }
+  });
+
   test("executes Impact VM counter identically on both native (napi-rs) and WASM engines with zero setup", async () => {
     for (const [runtime, makeSimulator] of [
       [compactNode, createNodeSimulator],

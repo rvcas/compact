@@ -168,9 +168,9 @@ export function convertBytesToField(bytes: Uint8Array): bigint {
   return leBytesToBigInt(bytes) % (MAX_FIELD + 1n);
 }
 
-/** Compact `convertNumericToJubjubScalar(value)` helper. */
+/** Compact `convertNumericToJubjubScalar(value)` helper: `value` reduced modulo the Jubjub order. */
 export function convertNumericToJubjubScalar(value: bigint): bigint {
-  return value;
+  return value % CompactTypeJubjubScalar.modulus;
 }
 
 /** Canonical Midnight FAB value atom sequence (arrays of byte chunks). */
@@ -441,7 +441,9 @@ export interface NativeEncodedType<A> extends CompactType<A> {
 }
 
 /** Runtime codec for Compact `JubjubPoint` (`{ x: bigint, y: bigint }`), encoded as `[x, y]`. */
-export const CompactTypeJubjubPoint: NativeEncodedType<JubjubPoint> = {
+export const CompactTypeJubjubPoint: NativeEncodedType<JubjubPoint> & {
+  eq(a: JubjubPoint, b: JubjubPoint): boolean;
+} = {
   alignment(): Alignment {
     return [
       { tag: "atom", value: { tag: "field" } },
@@ -468,24 +470,91 @@ export const CompactTypeJubjubPoint: NativeEncodedType<JubjubPoint> = {
     }
     return { x: natives[0]!, y: natives[1]! };
   },
+  eq(a: JubjubPoint, b: JubjubPoint): boolean {
+    return a.x === b.x && a.y === b.y;
+  },
 };
 
 /** Bits of a native field element that always fit below its modulus (`F::CAPACITY`). */
 const NATIVE_FIELD_CAPACITY_BITS = 254;
 
+/** Arithmetic modulo the prime `modulus`, on canonical values in `[0, modulus)`. */
+export class PrimeField {
+  readonly modulus: bigint;
+
+  constructor(modulus: bigint) {
+    this.modulus = modulus;
+  }
+
+  add(a: bigint, b: bigint): bigint {
+    return (a + b) % this.modulus;
+  }
+
+  sub(a: bigint, b: bigint): bigint {
+    return this.add(a, this.neg(b));
+  }
+
+  mul(a: bigint, b: bigint): bigint {
+    return (a * b) % this.modulus;
+  }
+
+  neg(a: bigint): bigint {
+    return a === 0n ? 0n : this.modulus - a;
+  }
+
+  inv(a: bigint): bigint {
+    if (a === 0n) {
+      throw new CompactError("division by zero");
+    }
+    return modPow(a, this.modulus - 2n, this.modulus);
+  }
+
+  /** Little-endian `bytes` reduced modulo the field, as ZKIR's `FromBytes` does. */
+  fromBytes(bytes: Uint8Array): bigint {
+    return leBytesToBigInt(bytes) % this.modulus;
+  }
+
+  /** Whether `a` is a canonical element, in `[0, modulus)`. */
+  contains(a: bigint): boolean {
+    return a >= 0n && a < this.modulus;
+  }
+}
+
+/**
+ * Runtime codec for Compact `JubjubScalar`: encoded as one native `Field` (ZKIR's embedded-curve
+ * scalar), with arithmetic modulo the Jubjub subgroup order.
+ */
+export class CompactTypeJubjubScalarField extends PrimeField implements CompactType<bigint> {
+  alignment(): Alignment {
+    return CompactTypeField.alignment();
+  }
+
+  toValue(value: bigint): Value {
+    return CompactTypeField.toValue(value);
+  }
+
+  fromValue(value: Value): bigint {
+    return CompactTypeField.fromValue(value);
+  }
+}
+
+export const CompactTypeJubjubScalar: CompactTypeJubjubScalarField =
+  new CompactTypeJubjubScalarField(
+    0x0e7db4ea6533afa906673b0101343b00a6682093ccc81082d0970e5ed6f72cb7n,
+  );
+
 /**
  * Foreign (emulated) field codec and arithmetic. Encoded as midnight-circuits does: `(v - 1) mod p`
  * split into little-endian limbs, packed into native elements.
  */
-export class CompactTypeForeignField implements NativeEncodedType<bigint> {
+export class CompactTypeForeignField extends PrimeField implements NativeEncodedType<bigint> {
   readonly name: string;
-  readonly modulus: bigint;
   /** Bit width of each packed native field element, least significant first. */
   readonly batchBits: readonly number[];
 
   constructor(name: string, modulus: bigint, log2Base: number, nbLimbs: number) {
+    super(modulus);
     this.name = name;
-    this.modulus = modulus;
     const limbsPerBatch = Math.floor(NATIVE_FIELD_CAPACITY_BITS / log2Base);
     const batchBits: number[] = [];
     for (let limb = 0; limb < nbLimbs; limb += limbsPerBatch) {
@@ -549,29 +618,6 @@ export class CompactTypeForeignField implements NativeEncodedType<bigint> {
     return this.fromNatives(natives);
   }
 
-  /** `a + b` in this field. */
-  add(a: bigint, b: bigint): bigint {
-    return (a + b) % this.modulus;
-  }
-
-  /** `a * b` in this field. */
-  mul(a: bigint, b: bigint): bigint {
-    return (a * b) % this.modulus;
-  }
-
-  /** `-a` in this field. */
-  neg(a: bigint): bigint {
-    return a === 0n ? 0n : this.modulus - a;
-  }
-
-  /** Multiplicative inverse of `a` in this field. */
-  inv(a: bigint): bigint {
-    if (a === 0n) {
-      throw new CompactError("division by zero");
-    }
-    return modPow(a, this.modulus - 2n, this.modulus);
-  }
-
   private check(value: bigint): void {
     if (value < 0n || value >= this.modulus) {
       throw new CompactError(`${this.name} value out of range: ${value}`);
@@ -627,12 +673,25 @@ export const CompactTypeCurve25519Scalar: CompactTypeForeignField = new CompactT
   5,
 );
 
+/** `k · p` by double-and-add. */
+function scalarMul<P>(add: (a: P, b: P) => P, identity: P, p: P, k: bigint): P {
+  let acc = identity;
+  let base = p;
+  for (let e = k; e > 0n; e >>= 1n) {
+    if ((e & 1n) === 1n) acc = add(acc, base);
+    base = add(base, base);
+  }
+  return acc;
+}
+
 /** Short-Weierstrass point; the identity encodes as `(0, 0)` with `identity` set. */
 export interface WeierstrassPoint {
   readonly x: bigint;
   readonly y: bigint;
   readonly identity: boolean;
 }
+
+const WEIERSTRASS_IDENTITY: WeierstrassPoint = { x: 0n, y: 0n, identity: true };
 
 /** Compact `Secp256k1Point` (`{ x, y, identity }` over `Secp256k1Base`). */
 export type Secp256k1Point = WeierstrassPoint;
@@ -641,19 +700,37 @@ export type Secp256k1Point = WeierstrassPoint;
 export type Secp256r1Point = WeierstrassPoint;
 
 /** Twisted-Edwards point; the identity is `(0, 1)`. */
-export interface Curve25519Point {
+export interface EdwardsPoint {
   readonly x: bigint;
   readonly y: bigint;
 }
 
-/** Codec for a Weierstrass point: `x` natives, `y` natives, then the identity flag. */
+/** Compact `Curve25519Point` (`{ x, y }` over `Curve25519Base`). */
+export type Curve25519Point = EdwardsPoint;
+
+/**
+ * Codec and group law for the curve `y² = x³ + a·x + b`: `x` natives, `y` natives, then the
+ * identity flag.
+ */
 export class CompactTypeWeierstrassPoint implements NativeEncodedType<WeierstrassPoint> {
   readonly name: string;
   readonly baseField: CompactTypeForeignField;
+  readonly a: bigint;
+  readonly b: bigint;
+  readonly generator: WeierstrassPoint;
 
-  constructor(name: string, baseField: CompactTypeForeignField) {
+  constructor(
+    name: string,
+    baseField: CompactTypeForeignField,
+    a: bigint,
+    b: bigint,
+    generator: { readonly x: bigint; readonly y: bigint },
+  ) {
     this.name = name;
     this.baseField = baseField;
+    this.a = a;
+    this.b = b;
+    this.generator = { ...generator, identity: false };
   }
 
   alignment(): Alignment {
@@ -711,27 +788,160 @@ export class CompactTypeWeierstrassPoint implements NativeEncodedType<Weierstras
     }
     return { x, y, identity: flag === 1n };
   }
+
+  // An `identity: true` point is the identity whatever its coordinates, as its encoding is.
+  add(p: WeierstrassPoint, q: WeierstrassPoint): WeierstrassPoint {
+    if (p.identity) return q.identity ? WEIERSTRASS_IDENTITY : q;
+    if (q.identity) return p;
+    const f = this.baseField;
+    let slope: bigint;
+    if (p.x === q.x) {
+      if (f.add(p.y, q.y) === 0n) return WEIERSTRASS_IDENTITY;
+      slope = f.mul(f.add(f.mul(3n, f.mul(p.x, p.x)), this.a), f.inv(f.add(p.y, p.y)));
+    } else {
+      slope = f.mul(f.sub(q.y, p.y), f.inv(f.sub(q.x, p.x)));
+    }
+    const x = f.sub(f.sub(f.mul(slope, slope), p.x), q.x);
+    return { x, y: f.sub(f.mul(slope, f.sub(p.x, x)), p.y), identity: false };
+  }
+
+  neg(p: WeierstrassPoint): WeierstrassPoint {
+    return p.identity
+      ? WEIERSTRASS_IDENTITY
+      : { x: p.x, y: this.baseField.neg(p.y), identity: false };
+  }
+
+  mul(p: WeierstrassPoint, k: bigint): WeierstrassPoint {
+    return scalarMul((a, b) => this.add(a, b), WEIERSTRASS_IDENTITY, p, k);
+  }
+
+  mulGenerator(k: bigint): WeierstrassPoint {
+    return this.mul(this.generator, k);
+  }
+
+  eq(p: WeierstrassPoint, q: WeierstrassPoint): boolean {
+    return p.identity || q.identity ? p.identity === q.identity : p.x === q.x && p.y === q.y;
+  }
+
+  fromCoordinates(x: bigint, y: bigint): WeierstrassPoint {
+    const f = this.baseField;
+    const rhs = f.add(f.mul(f.add(f.mul(x, x), this.a), x), this.b);
+    if (!f.contains(x) || !f.contains(y) || f.mul(y, y) !== rhs) {
+      throw new CompactError(`(${x}, ${y}) is not a ${this.name}`);
+    }
+    return { x, y, identity: false };
+  }
+
+  x(p: WeierstrassPoint): bigint {
+    return this.affine(p).x;
+  }
+
+  y(p: WeierstrassPoint): bigint {
+    return this.affine(p).y;
+  }
+
+  private affine(p: WeierstrassPoint): WeierstrassPoint {
+    if (p.identity) {
+      throw new CompactError(`Cannot extract coordinates of the ${this.name} identity`);
+    }
+    return p;
+  }
 }
 
-/** Codec for an Edwards point: `x` natives then `y` natives. */
-export class CompactTypeEdwardsPoint implements NativeEncodedType<Curve25519Point> {
-  readonly name: string;
-  readonly baseField: CompactTypeForeignField;
+const EDWARDS_IDENTITY: EdwardsPoint = { x: 0n, y: 1n };
 
-  constructor(name: string, baseField: CompactTypeForeignField) {
+/** Group law of the twisted-Edwards curve `-x² + y² = 1 + d·x²·y²` and its prime-order subgroup. */
+export class EdwardsCurve {
+  readonly name: string;
+  readonly field: PrimeField;
+  readonly d: bigint;
+  readonly order: bigint;
+
+  constructor(name: string, field: PrimeField, d: bigint, order: bigint) {
     this.name = name;
+    this.field = field;
+    this.d = d;
+    this.order = order;
+  }
+
+  add(p: EdwardsPoint, q: EdwardsPoint): EdwardsPoint {
+    const f = this.field;
+    const t = f.mul(this.d, f.mul(f.mul(p.x, q.x), f.mul(p.y, q.y)));
+    return {
+      x: f.mul(f.add(f.mul(p.x, q.y), f.mul(p.y, q.x)), f.inv(f.add(1n, t))),
+      y: f.mul(f.add(f.mul(p.y, q.y), f.mul(p.x, q.x)), f.inv(f.sub(1n, t))),
+    };
+  }
+
+  neg(p: EdwardsPoint): EdwardsPoint {
+    return { x: this.field.neg(p.x), y: p.y };
+  }
+
+  /** `k · p`, in projective coordinates so only the result needs an inversion. */
+  mul(p: EdwardsPoint, k: bigint): EdwardsPoint {
+    const f = this.field;
+    type Projective = readonly [bigint, bigint, bigint];
+    const add = ([x1, y1, z1]: Projective, [x2, y2, z2]: Projective): Projective => {
+      const a = f.mul(z1, z2);
+      const b = f.mul(a, a);
+      const c = f.mul(x1, x2);
+      const d = f.mul(y1, y2);
+      const e = f.mul(this.d, f.mul(c, d));
+      const [fe, ge] = [f.sub(b, e), f.add(b, e)];
+      const cross = f.sub(f.sub(f.mul(f.add(x1, y1), f.add(x2, y2)), c), d);
+      return [f.mul(f.mul(a, fe), cross), f.mul(f.mul(a, ge), f.add(d, c)), f.mul(fe, ge)];
+    };
+    const [x, y, z] = scalarMul(add, [0n, 1n, 1n], [p.x, p.y, 1n], k);
+    const zInv = f.inv(z);
+    return { x: f.mul(x, zInv), y: f.mul(y, zInv) };
+  }
+
+  eq(p: EdwardsPoint, q: EdwardsPoint): boolean {
+    return p.x === q.x && p.y === q.y;
+  }
+
+  /** The point `(x, y)`; throws unless it is on the curve and in the prime-order subgroup. */
+  fromCoordinates(x: bigint, y: bigint): EdwardsPoint {
+    const f = this.field;
+    const [xx, yy] = [f.mul(x, x), f.mul(y, y)];
+    const onCurve = f.sub(yy, xx) === f.add(1n, f.mul(this.d, f.mul(xx, yy)));
+    const canonical = f.contains(x) && f.contains(y);
+    if (!canonical || !onCurve || !this.eq(this.mul({ x, y }, this.order), EDWARDS_IDENTITY)) {
+      throw new CompactError(`(${x}, ${y}) is not a ${this.name}`);
+    }
+    return { x, y };
+  }
+}
+
+/** Codec for an Edwards point over a foreign field: `x` natives then `y` natives. */
+export class CompactTypeEdwardsPoint
+  extends EdwardsCurve
+  implements NativeEncodedType<EdwardsPoint>
+{
+  readonly baseField: CompactTypeForeignField;
+  readonly generator: EdwardsPoint;
+
+  constructor(
+    name: string,
+    baseField: CompactTypeForeignField,
+    d: bigint,
+    order: bigint,
+    generator: EdwardsPoint,
+  ) {
+    super(name, baseField, d, order);
     this.baseField = baseField;
+    this.generator = generator;
   }
 
   alignment(): Alignment {
     return [...this.baseField.alignment(), ...this.baseField.alignment()];
   }
 
-  toNatives(value: Curve25519Point): bigint[] {
+  toNatives(value: EdwardsPoint): bigint[] {
     return [...this.baseField.toNatives(value.x), ...this.baseField.toNatives(value.y)];
   }
 
-  fromNatives(natives: readonly bigint[]): Curve25519Point {
+  fromNatives(natives: readonly bigint[]): EdwardsPoint {
     const n = this.baseField.batchBits.length;
     if (natives.length !== 2 * n) {
       throw new CompactError(
@@ -744,29 +954,72 @@ export class CompactTypeEdwardsPoint implements NativeEncodedType<Curve25519Poin
     };
   }
 
-  toValue(value: Curve25519Point): Value {
+  toValue(value: EdwardsPoint): Value {
     return [...this.baseField.toValue(value.x), ...this.baseField.toValue(value.y)];
   }
 
-  fromValue(value: Value): Curve25519Point {
+  fromValue(value: Value): EdwardsPoint {
     const x = this.baseField.fromValue(value);
     const y = this.baseField.fromValue(value);
     return { x, y };
   }
+
+  mulGenerator(k: bigint): EdwardsPoint {
+    return this.mul(this.generator, k);
+  }
+
+  x(p: EdwardsPoint): bigint {
+    return p.x;
+  }
+
+  y(p: EdwardsPoint): bigint {
+    return p.y;
+  }
 }
+
+const JUBJUB_BASE = new PrimeField(MAX_FIELD + 1n);
+
+/** Jubjub, for validating constructed points: `d = -10240/10241` over the BLS12-381 scalar field. */
+const JUBJUB_CURVE = new EdwardsCurve(
+  "JubjubPoint",
+  JUBJUB_BASE,
+  JUBJUB_BASE.neg(JUBJUB_BASE.mul(10240n, JUBJUB_BASE.inv(10241n))),
+  CompactTypeJubjubScalar.modulus,
+);
 
 /** Runtime codec for Compact `Secp256k1Point`. */
 export const CompactTypeSecp256k1Point: CompactTypeWeierstrassPoint =
-  new CompactTypeWeierstrassPoint("Secp256k1Point", CompactTypeSecp256k1Base);
+  new CompactTypeWeierstrassPoint("Secp256k1Point", CompactTypeSecp256k1Base, 0n, 7n, {
+    x: 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
+    y: 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n,
+  });
 
 /** Runtime codec for Compact `Secp256r1Point`. */
 export const CompactTypeSecp256r1Point: CompactTypeWeierstrassPoint =
-  new CompactTypeWeierstrassPoint("Secp256r1Point", CompactTypeSecp256r1Base);
+  new CompactTypeWeierstrassPoint(
+    "Secp256r1Point",
+    CompactTypeSecp256r1Base,
+    CompactTypeSecp256r1Base.modulus - 3n,
+    0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+    {
+      x: 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n,
+      y: 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n,
+    },
+  );
 
-/** Runtime codec for Compact `Curve25519Point`. */
+/** Runtime codec for Compact `Curve25519Point` (Ed25519). */
 export const CompactTypeCurve25519Point: CompactTypeEdwardsPoint = new CompactTypeEdwardsPoint(
   "Curve25519Point",
   CompactTypeCurve25519Base,
+  CompactTypeCurve25519Base.mul(
+    CompactTypeCurve25519Base.neg(121665n),
+    CompactTypeCurve25519Base.inv(121666n),
+  ),
+  CompactTypeCurve25519Scalar.modulus,
+  {
+    x: 0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51an,
+    y: 0x6666666666666666666666666666666666666666666666666666666666666658n,
+  },
 );
 
 /** Runtime codec for fixed-arity Compact tuples. */
@@ -2091,9 +2344,12 @@ export function hashToCurve(
   return { x: leBytesToBigInt(pt.x), y: leBytesToBigInt(pt.y) };
 }
 
-/** Construct a `JubjubPoint` struct. */
+/**
+ * Compact `constructJubjubPoint`: throws unless `(x, y)` is in Jubjub's prime-order subgroup, as
+ * the circuit requires of both coordinates.
+ */
 export function constructJubjubPoint(x: bigint, y: bigint): JubjubPoint {
-  return { x, y };
+  return JUBJUB_CURVE.fromCoordinates(x, y);
 }
 
 /** Extract `x` coordinate of a `JubjubPoint`. */
