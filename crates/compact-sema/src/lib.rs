@@ -148,6 +148,8 @@ fn check_impl(
         generic_struct_cache: HashMap::new(),
         generic_circuits: Vec::new(),
         generic_circuit_cache: HashMap::new(),
+        generic_witnesses: Vec::new(),
+        generic_witness_cache: HashMap::new(),
         resolving_aliases: HashSet::new(),
         instantiating_modules: HashSet::new(),
         instantiating_module_files: HashSet::new(),
@@ -298,6 +300,7 @@ struct ScopeEnv {
     contracts: HashMap<String, ContractId>,
     ledger_fields: HashMap<String, LedgerFieldId>,
     witnesses: HashMap<String, WitnessId>,
+    generic_witnesses: HashMap<String, Vec<usize>>,
     circuits: HashMap<String, Vec<CircuitId>>,
     generic_circuits: HashMap<String, Vec<usize>>,
     modules: HashMap<String, usize>,
@@ -318,6 +321,7 @@ struct ModuleExports {
     contracts: HashMap<String, ContractId>,
     ledger_fields: HashMap<String, LedgerFieldId>,
     witnesses: HashMap<String, WitnessId>,
+    generic_witnesses: HashMap<String, Vec<usize>>,
     circuits: HashMap<String, Vec<CircuitId>>,
     generic_circuits: HashMap<String, Vec<usize>>,
     modules: HashMap<String, usize>,
@@ -378,6 +382,18 @@ struct GenericCircuitTemplate {
     scope: ScopeEnv,
 }
 
+#[derive(Clone)]
+struct GenericWitnessTemplate {
+    unit: UnitId,
+    name: String,
+    gparams: Vec<GenericParamDef>,
+    params_start: u32,
+    params_end: u32,
+    ret_type: NodeIndex,
+    span: Span,
+    scope: ScopeEnv,
+}
+
 struct CircuitSig {
     id: CircuitId,
     unit: UnitId,
@@ -424,6 +440,8 @@ struct Analyzer<'a> {
     generic_struct_cache: HashMap<(usize, Vec<GenericArgVal>), StructId>,
     generic_circuits: Vec<GenericCircuitTemplate>,
     generic_circuit_cache: HashMap<(usize, Vec<GenericArgVal>), CircuitId>,
+    generic_witnesses: Vec<GenericWitnessTemplate>,
+    generic_witness_cache: HashMap<(usize, Vec<GenericArgVal>), WitnessId>,
     resolving_aliases: HashSet<usize>,
     instantiating_modules: HashSet<usize>,
     instantiating_module_files: HashSet<String>,
@@ -465,7 +483,10 @@ impl<'a> Analyzer<'a> {
 
     /// Returns `true` if `name` has a user-defined (non-stdlib) circuit or witness binding in scope.
     fn has_user_callable(&self, name: &str) -> bool {
-        if self.scope.circuits.contains_key(name) || self.scope.witnesses.contains_key(name) {
+        if self.scope.circuits.contains_key(name)
+            || self.scope.witnesses.contains_key(name)
+            || self.scope.generic_witnesses.contains_key(name)
+        {
             return true;
         }
         if let Some(gids) = self.scope.generic_circuits.get(name) {
@@ -1040,6 +1061,7 @@ impl<'a> Analyzer<'a> {
         let mut export_list_tokens: Vec<(UnitId, TokenIndex)> = Vec::new();
         let mut created_circuits: Vec<usize> = Vec::new();
         let mut created_generic_circuits: Vec<usize> = Vec::new();
+        let mut created_generic_witnesses: Vec<usize> = Vec::new();
         let mut created_generic_structs: Vec<usize> = Vec::new();
         let mut created_type_aliases: Vec<usize> = Vec::new();
         let mut created_generic_new_types: Vec<usize> = Vec::new();
@@ -1323,7 +1345,45 @@ impl<'a> Analyzer<'a> {
                     }
                 }
                 NodeTag::WitnessDecl => {
-                    if let Some((wname, wid, exported)) =
+                    let w = self.units.ast().witness_decl(decl);
+                    let local_name = self.text(w.name_token).to_owned();
+                    let gparams = self.read_generic_params(w.gparams_start, w.gparams_end);
+                    if !gparams.is_empty() {
+                        if w.exported && !is_module_instance {
+                            self.diagnostics.push(CompactDiagnostic::error(
+                                self.units.file(),
+                                self.units.ast().node_span(decl),
+                                format!(
+                                    "cannot export type-parameterized function `{local_name}` from the top level"
+                                ),
+                            ));
+                        }
+                        let gid = self.generic_witnesses.len();
+                        let hir_name = mangle_name(mangle_prefix, &local_name);
+                        self.generic_witnesses.push(GenericWitnessTemplate {
+                            unit: du,
+                            name: hir_name,
+                            gparams,
+                            params_start: w.params_start,
+                            params_end: w.params_end,
+                            ret_type: w.ret_type,
+                            span: self.units.ast().node_span(decl),
+                            scope: ScopeEnv::default(),
+                        });
+                        self.scope
+                            .generic_witnesses
+                            .entry(local_name.clone())
+                            .or_default()
+                            .push(gid);
+                        if w.exported {
+                            exports
+                                .generic_witnesses
+                                .entry(local_name)
+                                .or_default()
+                                .push(gid);
+                        }
+                        created_generic_witnesses.push(gid);
+                    } else if let Some((wname, wid, exported)) =
                         self.register_witness(decl, mangle_prefix, is_module_instance)
                         && exported
                     {
@@ -1352,6 +1412,15 @@ impl<'a> Analyzer<'a> {
                     let local_name = self.text(c.name_token).to_owned();
                     let gparams = self.read_generic_params(c.gparams_start, c.gparams_end);
                     if !gparams.is_empty() {
+                        if c.exported && !is_module_instance {
+                            self.diagnostics.push(CompactDiagnostic::error(
+                                self.units.file(),
+                                self.units.ast().node_span(decl),
+                                format!(
+                                    "cannot export type-parameterized function `{local_name}` from the top level"
+                                ),
+                            ));
+                        }
                         let gid = self.generic_circuits.len();
                         let hir_name = mangle_name(mangle_prefix, &local_name);
                         self.generic_circuits.push(GenericCircuitTemplate {
@@ -1397,34 +1466,77 @@ impl<'a> Analyzer<'a> {
         for (du, tok) in export_list_tokens {
             let prev = self.units.switch(du);
             let name = self.text(tok).to_owned();
-            if let Some(cids) = self.scope.circuits.get(&name).cloned() {
-                if is_module_instance {
-                    exports.circuits.entry(name).or_default().extend(cids);
-                } else {
-                    for cid in cids {
-                        self.circuit_sigs[cid.0 as usize].exported = true;
-                        self.circuit_sigs[cid.0 as usize].name = name.clone();
-                    }
-                }
-            } else if let Some(gids) = self.scope.generic_circuits.get(&name).cloned() {
-                if is_module_instance {
-                    exports
-                        .generic_circuits
-                        .entry(name)
-                        .or_default()
-                        .extend(gids);
-                } else {
-                    for gid in gids {
-                        if self.generic_circuits[gid].gparams.is_empty()
-                            && let Some(cid) = self.instantiate_generic_circuit(
-                                gid,
-                                &[],
-                                self.units.ast().token_span(tok),
-                            )
-                        {
+            let tok_span = self.units.ast().token_span(tok);
+            let cids = self.scope.circuits.get(&name).cloned();
+            let g_cids = self.scope.generic_circuits.get(&name).cloned();
+            let wid = self.scope.witnesses.get(&name).copied();
+            let g_wids = self.scope.generic_witnesses.get(&name).cloned();
+            if cids.is_some() || g_cids.is_some() || wid.is_some() || g_wids.is_some() {
+                if let Some(cids) = cids {
+                    if is_module_instance {
+                        exports
+                            .circuits
+                            .entry(name.clone())
+                            .or_default()
+                            .extend(cids);
+                    } else {
+                        for cid in cids {
                             self.circuit_sigs[cid.0 as usize].exported = true;
                             self.circuit_sigs[cid.0 as usize].name = name.clone();
                         }
+                    }
+                }
+                if let Some(gids) = g_cids {
+                    if is_module_instance {
+                        exports
+                            .generic_circuits
+                            .entry(name.clone())
+                            .or_default()
+                            .extend(gids);
+                    } else {
+                        for gid in gids {
+                            if self.generic_circuits[gid].gparams.is_empty() {
+                                if let Some(cid) =
+                                    self.instantiate_generic_circuit(gid, &[], tok_span)
+                                {
+                                    self.circuit_sigs[cid.0 as usize].exported = true;
+                                    self.circuit_sigs[cid.0 as usize].name = name.clone();
+                                }
+                            } else {
+                                self.diagnostics.push(CompactDiagnostic::error(
+                                    self.units.file(),
+                                    tok_span,
+                                    format!(
+                                        "cannot export type-parameterized function `{name}` from the top level"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Some(wid) = wid {
+                    if is_module_instance {
+                        exports.witnesses.insert(name.clone(), wid);
+                    } else {
+                        self.witnesses[wid.0 as usize].exported = true;
+                        self.witnesses[wid.0 as usize].name = name.clone();
+                    }
+                }
+                if let Some(gids) = g_wids {
+                    if is_module_instance {
+                        exports
+                            .generic_witnesses
+                            .entry(name)
+                            .or_default()
+                            .extend(gids);
+                    } else {
+                        self.diagnostics.push(CompactDiagnostic::error(
+                            self.units.file(),
+                            tok_span,
+                            format!(
+                                "cannot export type-parameterized function `{name}` from the top level"
+                            ),
+                        ));
                     }
                 }
             } else if let Some(&eid) = self.scope.enums.get(&name) {
@@ -1476,13 +1588,6 @@ impl<'a> Analyzer<'a> {
                     self.ledger_fields[fid.0 as usize].exported = true;
                     self.ledger_fields[fid.0 as usize].name = name;
                 }
-            } else if let Some(&wid) = self.scope.witnesses.get(&name) {
-                if is_module_instance {
-                    exports.witnesses.insert(name, wid);
-                } else {
-                    self.witnesses[wid.0 as usize].exported = true;
-                    self.witnesses[wid.0 as usize].name = name;
-                }
             } else if let Some(canon) = self.scope.stdlib_aliases.get(&name).cloned() {
                 if is_module_instance {
                     exports.stdlib_aliases.insert(name, canon);
@@ -1504,13 +1609,32 @@ impl<'a> Analyzer<'a> {
                     self.exported_stdlib_types.push(name);
                 }
             } else if self.is_deprecated_stdlib_alias(&name) {
-                let tok_span = self.units.ast().token_span(tok);
                 if let Some((_canon, prefixed_new)) =
                     self.resolve_fixup_stdlib_alias(&name, tok_span)
                     && let Some(gids) = self.scope.generic_circuits.get(&prefixed_new).cloned()
-                    && is_module_instance
                 {
-                    exports.generic_circuits.insert(prefixed_new, gids);
+                    if is_module_instance {
+                        exports.generic_circuits.insert(prefixed_new, gids);
+                    } else {
+                        for gid in gids {
+                            if self.generic_circuits[gid].gparams.is_empty() {
+                                if let Some(cid) =
+                                    self.instantiate_generic_circuit(gid, &[], tok_span)
+                                {
+                                    self.circuit_sigs[cid.0 as usize].exported = true;
+                                    self.circuit_sigs[cid.0 as usize].name = name.clone();
+                                }
+                            } else {
+                                self.diagnostics.push(CompactDiagnostic::error(
+                                    self.units.file(),
+                                    tok_span,
+                                    format!(
+                                        "cannot export type-parameterized function `{name}` from the top level"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
                 }
             } else {
                 self.diagnostics.push(CompactDiagnostic::error(
@@ -1529,6 +1653,9 @@ impl<'a> Analyzer<'a> {
         }
         for &gid in &created_generic_circuits {
             self.generic_circuits[gid].scope = final_scope.clone();
+        }
+        for &gid in &created_generic_witnesses {
+            self.generic_witnesses[gid].scope = final_scope.clone();
         }
         for &gid in &created_generic_structs {
             self.generic_structs[gid].scope = final_scope.clone();
@@ -1605,6 +1732,10 @@ impl<'a> Analyzer<'a> {
                     .ledger_fields
                     .contains_key("CompactStandardLibrary")
                 || self.scope.witnesses.contains_key("CompactStandardLibrary")
+                || self
+                    .scope
+                    .generic_witnesses
+                    .contains_key("CompactStandardLibrary")
                 || self.scope.contracts.contains_key("CompactStandardLibrary")
                 || self.scope.modules.contains_key("CompactStandardLibrary")
             {
@@ -1921,6 +2052,18 @@ impl<'a> Analyzer<'a> {
             for (k, v) in mod_exports.witnesses {
                 self.scope.witnesses.insert(apply_prefix(&k), v);
             }
+            for (k, v) in mod_exports.generic_witnesses {
+                let entry = self
+                    .scope
+                    .generic_witnesses
+                    .entry(apply_prefix(&k))
+                    .or_default();
+                for gid in v {
+                    if !entry.contains(&gid) {
+                        entry.push(gid);
+                    }
+                }
+            }
             for (k, v) in mod_exports.circuits {
                 let entry = self.scope.circuits.entry(apply_prefix(&k)).or_default();
                 for cid in v {
@@ -2002,6 +2145,19 @@ impl<'a> Analyzer<'a> {
                     self.scope.witnesses.insert(target.clone(), v);
                     found = true;
                 }
+                if let Some(v) = mod_exports.generic_witnesses.get(&orig) {
+                    let entry = self
+                        .scope
+                        .generic_witnesses
+                        .entry(target.clone())
+                        .or_default();
+                    for &gid in v {
+                        if !entry.contains(&gid) {
+                            entry.push(gid);
+                        }
+                    }
+                    found = true;
+                }
                 if let Some(v) = mod_exports.circuits.get(&orig) {
                     let entry = self.scope.circuits.entry(target.clone()).or_default();
                     for &cid in v {
@@ -2081,6 +2237,17 @@ impl<'a> Analyzer<'a> {
                     env.nats.insert(gp.name.clone(), n);
                 }
             } else {
+                if self.is_nat_type_arg(arg_nodes[i]) {
+                    self.diagnostics.push(CompactDiagnostic::error(
+                        self.units.file(),
+                        self.units.ast().node_span(arg_nodes[i]),
+                        format!(
+                            "generic parameter `{}` of `{owner}` expects a type, found a numeric size",
+                            gp.name
+                        ),
+                    ));
+                    return None;
+                }
                 let ty = self.resolve_type(arg_nodes[i])?;
                 env.types.insert(gp.name.clone(), ty);
             }
@@ -2134,6 +2301,17 @@ impl<'a> Analyzer<'a> {
                     env.nats.insert(gp.name.clone(), n);
                 }
             } else {
+                if self.is_nat_type_arg(arg_nodes[i]) {
+                    self.diagnostics.push(CompactDiagnostic::error(
+                        self.units.file(),
+                        self.units.ast().node_span(arg_nodes[i]),
+                        format!(
+                            "generic parameter `{}` of `{owner}` expects a type, found a numeric size",
+                            gp.name
+                        ),
+                    ));
+                    return None;
+                }
                 let ty = self.resolve_type(arg_nodes[i])?;
                 vals.push(GenericArgVal::Type(ty.clone()));
                 env.types.insert(gp.name.clone(), ty);
@@ -2298,6 +2476,48 @@ impl<'a> Analyzer<'a> {
         });
         self.generic_circuit_cache.insert(key, cid);
         Some(cid)
+    }
+
+    fn instantiate_generic_witness(
+        &mut self,
+        gid: usize,
+        arg_nodes: &[NodeIndex],
+        span: Span,
+    ) -> Option<WitnessId> {
+        let tmpl = self.generic_witnesses[gid].clone();
+        let (vals, bound) =
+            self.resolve_generic_arg_vals(&tmpl.name, &tmpl.gparams, arg_nodes, span)?;
+        let key = (gid, vals);
+        if let Some(&wid) = self.generic_witness_cache.get(&key) {
+            return Some(wid);
+        }
+
+        let mut inst_scope = tmpl.scope.clone();
+        inst_scope.generics.types.extend(bound.types);
+        inst_scope.generics.nats.extend(bound.nats);
+        inst_scope.generics.big_nat_bits.extend(bound.big_nat_bits);
+
+        let prev_unit = self.units.switch(tmpl.unit);
+        let prev_scope = std::mem::replace(&mut self.scope, inst_scope);
+
+        let params = self.resolve_params(tmpl.params_start, tmpl.params_end);
+        let ret_type = self.resolve_type(tmpl.ret_type);
+
+        self.scope = prev_scope;
+        self.units.switch(prev_unit);
+
+        let ret_type = ret_type?;
+        let wid = WitnessId(self.witnesses.len() as u32);
+        self.witnesses.push(WitnessDecl {
+            id: wid,
+            name: tmpl.name,
+            params,
+            ret_type,
+            exported: false,
+            span: tmpl.span,
+        });
+        self.generic_witness_cache.insert(key, wid);
+        Some(wid)
     }
 
     fn format_generic_suffix(&self, vals: &[GenericArgVal]) -> String {
@@ -2534,6 +2754,8 @@ impl<'a> Analyzer<'a> {
                         })
                     }
                     "MerkleTree" | "HistoricMerkleTree" => {
+                        const MIN_MERKLE_TREE_DEPTH: u32 = 2;
+                        const MAX_MERKLE_TREE_DEPTH: u32 = 32;
                         if arg_nodes.len() != 2 {
                             self.diagnostics.push(CompactDiagnostic::error(
                                 self.units.file(),
@@ -2551,6 +2773,16 @@ impl<'a> Analyzer<'a> {
                             &adt_name,
                             self.units.ast().node_span(node),
                         )?;
+                        if !(MIN_MERKLE_TREE_DEPTH..=MAX_MERKLE_TREE_DEPTH).contains(&depth) {
+                            self.diagnostics.push(CompactDiagnostic::error(
+                                self.units.file(),
+                                self.units.ast().node_span(node),
+                                format!(
+                                    "`{adt_name}` depth {depth} does not fall in {MIN_MERKLE_TREE_DEPTH} <= depth <= {MAX_MERKLE_TREE_DEPTH}"
+                                ),
+                            ));
+                            return None;
+                        }
                         let elem_ty = self.resolve_type(arg_nodes[1])?;
                         if adt_name == "HistoricMerkleTree" {
                             Some(LedgerAdt::HistoricMerkleTree {
@@ -2853,15 +3085,29 @@ impl<'a> Analyzer<'a> {
             NodeTag::TypeGeneric => {
                 let tok = self.units.ast().node_main_token(node);
                 let raw_name = self.text(tok).to_owned();
+                let span = self.units.ast().node_span(node);
+                let data = self.units.ast().node_data(node);
+                let arg_nodes: Vec<_> = self.units.ast().extra_nodes(data.lhs, data.rhs).collect();
+                if let Some(ty) = self.scope.generics.types.get(&raw_name).cloned() {
+                    if arg_nodes.is_empty() {
+                        return Some(ty);
+                    }
+                    self.diagnostics.push(CompactDiagnostic::error(
+                        self.units.file(),
+                        span,
+                        format!(
+                            "mismatch between actual number {} and declared number 0 of generic parameters for `{raw_name}`",
+                            arg_nodes.len()
+                        ),
+                    ));
+                    return None;
+                }
                 let name = self
                     .scope
                     .stdlib_aliases
                     .get(&raw_name)
                     .cloned()
                     .unwrap_or(raw_name);
-                let span = self.units.ast().node_span(node);
-                let data = self.units.ast().node_data(node);
-                let arg_nodes: Vec<_> = self.units.ast().extra_nodes(data.lhs, data.rhs).collect();
                 match name.as_str() {
                     "Bytes" => {
                         let len = self.expect_type_nat(&arg_nodes, 0, "Bytes", span)?;
@@ -3097,6 +3343,14 @@ impl<'a> Analyzer<'a> {
                     elems.push(self.resolve_type(enode)?);
                 }
                 Some(Type::Tuple(elems))
+            }
+            NodeTag::TypeNat => {
+                self.diagnostics.push(CompactDiagnostic::error(
+                    self.units.file(),
+                    self.units.ast().node_span(node),
+                    "expected a type, found numeric size",
+                ));
+                None
             }
             _ => None,
         }
@@ -5396,15 +5650,108 @@ impl<'a> Analyzer<'a> {
                     let callee_tok = self.units.ast().node_main_token(call.callee);
                     let callee_name = self.text(callee_tok).to_owned();
                     let callee_span = self.units.ast().token_span(callee_tok);
-                    if let Some(gids) = self.scope.generic_circuits.get(&callee_name).cloned() {
+                    let circuit_gids = self
+                        .scope
+                        .generic_circuits
+                        .get(&callee_name)
+                        .cloned()
+                        .unwrap_or_default();
+                    let witness_gids = self
+                        .scope
+                        .generic_witnesses
+                        .get(&callee_name)
+                        .cloned()
+                        .unwrap_or_default();
+                    if !circuit_gids.is_empty() && witness_gids.is_empty() {
                         return self.resolve_generic_circuit_overload(
                             &callee_name,
-                            &gids,
+                            &circuit_gids,
                             &targ_nodes,
                             &arg_nodes,
                             span,
                             scope,
                         );
+                    }
+                    if !witness_gids.is_empty() && circuit_gids.is_empty() {
+                        return self.resolve_generic_witness_overload(
+                            &callee_name,
+                            &witness_gids,
+                            &targ_nodes,
+                            &arg_nodes,
+                            span,
+                            scope,
+                        );
+                    }
+                    if !circuit_gids.is_empty() && !witness_gids.is_empty() {
+                        let matching_circuits: Vec<usize> = circuit_gids
+                            .iter()
+                            .copied()
+                            .filter(|&gid| {
+                                self.matches_generic_params(
+                                    &self.generic_circuits[gid].gparams,
+                                    &targ_nodes,
+                                )
+                            })
+                            .collect();
+                        let matching_witnesses: Vec<usize> = witness_gids
+                            .iter()
+                            .copied()
+                            .filter(|&gid| {
+                                self.matches_generic_params(
+                                    &self.generic_witnesses[gid].gparams,
+                                    &targ_nodes,
+                                )
+                            })
+                            .collect();
+                        if !matching_circuits.is_empty() && matching_witnesses.is_empty() {
+                            return self.resolve_generic_circuit_overload(
+                                &callee_name,
+                                &matching_circuits,
+                                &targ_nodes,
+                                &arg_nodes,
+                                span,
+                                scope,
+                            );
+                        }
+                        if !matching_witnesses.is_empty() && matching_circuits.is_empty() {
+                            return self.resolve_generic_witness_overload(
+                                &callee_name,
+                                &matching_witnesses,
+                                &targ_nodes,
+                                &arg_nodes,
+                                span,
+                                scope,
+                            );
+                        }
+                        if matching_circuits.is_empty() && matching_witnesses.is_empty() {
+                            self.diagnostics.push(CompactDiagnostic::error(
+                                self.units.file(),
+                                span,
+                                format!(
+                                    "no overload of generic function `{callee_name}` matches the provided generic arguments"
+                                ),
+                            ));
+                            return None;
+                        }
+                        return self.resolve_generic_circuit_overload(
+                            &callee_name,
+                            &matching_circuits,
+                            &targ_nodes,
+                            &arg_nodes,
+                            span,
+                            scope,
+                        );
+                    }
+                    if self.scope.witnesses.contains_key(&callee_name) {
+                        self.diagnostics.push(CompactDiagnostic::error(
+                            self.units.file(),
+                            span,
+                            format!(
+                                "witness `{callee_name}` expects 0 generic argument(s), found {}",
+                                targ_nodes.len()
+                            ),
+                        ));
+                        return None;
                     }
                     if !self.has_user_callable(&callee_name)
                         && self.is_deprecated_stdlib_alias(&callee_name)
@@ -6013,6 +6360,21 @@ impl<'a> Analyzer<'a> {
                         && let Some(&wid) = self.scope.witnesses.get(&circuit_lookup_name)
                     {
                         return self.check_witness_call(wid, &arg_nodes, span, scope);
+                    }
+                    if alias_canon.is_none()
+                        && self
+                            .scope
+                            .generic_witnesses
+                            .contains_key(&circuit_lookup_name)
+                    {
+                        self.diagnostics.push(CompactDiagnostic::error(
+                            self.units.file(),
+                            span,
+                            format!(
+                                "generic witness `{raw_callee_name}` requires generic arguments"
+                            ),
+                        ));
+                        return None;
                     }
                     self.diagnostics.push(CompactDiagnostic::error(
                         self.units.file(),
@@ -7503,9 +7865,182 @@ impl<'a> Analyzer<'a> {
             NodeTag::TypeNamed => {
                 let name = self.text(self.units.ast().node_main_token(node));
                 self.scope.generics.nats.contains_key(name)
+                    || self.scope.generics.big_nat_bits.contains_key(name)
             }
             _ => false,
         }
+    }
+
+    fn matches_generic_params(
+        &self,
+        gparams: &[GenericParamDef],
+        targ_nodes: &[NodeIndex],
+    ) -> bool {
+        if gparams.len() != targ_nodes.len() {
+            return false;
+        }
+        gparams
+            .iter()
+            .zip(targ_nodes.iter())
+            .all(|(gp, &arg)| gp.is_nat == self.is_nat_type_arg(arg))
+    }
+
+    fn resolve_generic_witness_overload(
+        &mut self,
+        callee_name: &str,
+        gids: &[usize],
+        targ_nodes: &[NodeIndex],
+        arg_nodes: &[NodeIndex],
+        call_span: Span,
+        scope: &HashMap<String, ValueBinding>,
+    ) -> Option<Expr> {
+        let matching_gids: Vec<usize> = gids
+            .iter()
+            .copied()
+            .filter(|&gid| {
+                self.matches_generic_params(&self.generic_witnesses[gid].gparams, targ_nodes)
+            })
+            .collect();
+        if matching_gids.is_empty() {
+            if gids.len() == 1 {
+                let wid = self.instantiate_generic_witness(gids[0], targ_nodes, call_span)?;
+                return self.check_witness_call(wid, arg_nodes, call_span, scope);
+            }
+            self.diagnostics.push(CompactDiagnostic::error(
+                self.units.file(),
+                call_span,
+                format!(
+                    "no overload of generic witness `{callee_name}` matches the provided generic arguments"
+                ),
+            ));
+            return None;
+        }
+        if matching_gids.len() == 1 {
+            let wid = self.instantiate_generic_witness(matching_gids[0], targ_nodes, call_span)?;
+            return self.check_witness_call(wid, arg_nodes, call_span, scope);
+        }
+        let mut wids = Vec::with_capacity(matching_gids.len());
+        for gid in matching_gids {
+            if let Some(wid) = self.instantiate_generic_witness(gid, targ_nodes, call_span) {
+                wids.push(wid);
+            }
+        }
+        if wids.is_empty() {
+            return None;
+        }
+        self.resolve_witness_overload(callee_name, &wids, arg_nodes, call_span, scope)
+    }
+
+    fn resolve_witness_overload(
+        &mut self,
+        callee_name: &str,
+        candidates: &[WitnessId],
+        arg_nodes: &[NodeIndex],
+        call_span: Span,
+        scope: &HashMap<String, ValueBinding>,
+    ) -> Option<Expr> {
+        if candidates.len() == 1 {
+            return self.check_witness_call(candidates[0], arg_nodes, call_span, scope);
+        }
+        let arity_matches: Vec<WitnessId> = candidates
+            .iter()
+            .copied()
+            .filter(|&wid| self.witnesses[wid.0 as usize].params.len() == arg_nodes.len())
+            .collect();
+        if arity_matches.is_empty() {
+            self.diagnostics.push(CompactDiagnostic::error(
+                self.units.file(),
+                call_span,
+                format!(
+                    "no overload of witness `{callee_name}` takes {} argument(s)",
+                    arg_nodes.len()
+                ),
+            ));
+            return None;
+        }
+        if arity_matches.len() == 1 {
+            return self.check_witness_call(arity_matches[0], arg_nodes, call_span, scope);
+        }
+
+        let mut checked_args = Vec::with_capacity(arg_nodes.len());
+        for &anode in arg_nodes {
+            checked_args.push(self.check_expr(anode, scope, None)?);
+        }
+
+        let mut exact_matches = Vec::new();
+        let mut widening_matches = Vec::new();
+        for &wid in &arity_matches {
+            let expected_params: Vec<Type> = self.witnesses[wid.0 as usize]
+                .params
+                .iter()
+                .map(|p| p.ty.clone())
+                .collect();
+            let is_exact = checked_args
+                .iter()
+                .zip(&expected_params)
+                .all(|(a, exp)| a.ty == *exp);
+            if is_exact {
+                exact_matches.push(wid);
+                continue;
+            }
+            let mut trial = checked_args.clone();
+            let is_widening = trial
+                .iter_mut()
+                .zip(&expected_params)
+                .all(|(a, exp)| self.coerce_or_check(a, exp));
+            if is_widening {
+                widening_matches.push((wid, trial));
+            }
+        }
+
+        if exact_matches.len() == 1 {
+            let wid = exact_matches[0];
+            let ret_type = self.witnesses[wid.0 as usize].ret_type.clone();
+            return Some(Expr {
+                kind: ExprKind::WitnessCall {
+                    witness: wid,
+                    args: checked_args,
+                },
+                ty: ret_type,
+                span: call_span,
+            });
+        }
+        if exact_matches.len() > 1 {
+            self.diagnostics.push(CompactDiagnostic::error(
+                self.units.file(),
+                call_span,
+                format!("ambiguous call to overloaded witness `{callee_name}`"),
+            ));
+            return None;
+        }
+        if widening_matches.len() == 1 {
+            let (wid, coerced_args) = widening_matches.into_iter().next().unwrap();
+            let ret_type = self.witnesses[wid.0 as usize].ret_type.clone();
+            return Some(Expr {
+                kind: ExprKind::WitnessCall {
+                    witness: wid,
+                    args: coerced_args,
+                },
+                ty: ret_type,
+                span: call_span,
+            });
+        }
+        if widening_matches.len() > 1 {
+            self.diagnostics.push(CompactDiagnostic::error(
+                self.units.file(),
+                call_span,
+                format!(
+                    "ambiguous call to overloaded witness `{callee_name}` (multiple widening matches)"
+                ),
+            ));
+            return None;
+        }
+        self.diagnostics.push(CompactDiagnostic::error(
+            self.units.file(),
+            call_span,
+            format!("no overload of witness `{callee_name}` matches the provided argument types"),
+        ));
+        None
     }
 
     fn resolve_generic_circuit_overload(
@@ -7521,14 +8056,7 @@ impl<'a> Analyzer<'a> {
             .iter()
             .copied()
             .filter(|&gid| {
-                let gparams = &self.generic_circuits[gid].gparams;
-                if gparams.len() != targ_nodes.len() {
-                    return false;
-                }
-                gparams
-                    .iter()
-                    .zip(targ_nodes.iter())
-                    .all(|(gp, &arg)| gp.is_nat == self.is_nat_type_arg(arg))
+                self.matches_generic_params(&self.generic_circuits[gid].gparams, targ_nodes)
             })
             .collect();
         if matching_gids.is_empty() {
@@ -10655,6 +11183,357 @@ mod tests {
         for (label, src) in cases {
             let mut sm = SourceMap::new();
             let id = sm.add_file("test.compact", *src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "case `{label}` failed to parse: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                checked.diagnostics.has_errors(),
+                "case `{label}` unexpectedly succeeded without errors"
+            );
+        }
+    }
+
+    #[test]
+    fn merkle_tree_depth_bounds() {
+        let valid_src = r#"
+            import CompactStandardLibrary;
+            ledger mt_min: MerkleTree<2, Boolean>;
+            ledger mt_max: MerkleTree<32, Boolean>;
+            ledger hmt_min: HistoricMerkleTree<2, Field>;
+            ledger hmt_max: HistoricMerkleTree<32, Field>;
+            ledger map_mt: Map<Boolean, MerkleTree<2, Boolean>>;
+            export circuit ok(): [] {}
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("valid.compact", valid_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "valid merkle depths failed: {:?}",
+            checked.diagnostics
+        );
+
+        let invalid_cases: &[(&str, &str)] = &[
+            (
+                "MerkleTree depth 0",
+                "import CompactStandardLibrary; ledger f: MerkleTree<0, Boolean>;",
+            ),
+            (
+                "MerkleTree depth 1",
+                "import CompactStandardLibrary; ledger f: MerkleTree<1, Boolean>;",
+            ),
+            (
+                "MerkleTree depth 33",
+                "import CompactStandardLibrary; ledger f: MerkleTree<33, Boolean>;",
+            ),
+            (
+                "HistoricMerkleTree depth 1",
+                "import CompactStandardLibrary; ledger f: HistoricMerkleTree<1, Boolean>;",
+            ),
+            (
+                "HistoricMerkleTree depth 33",
+                "import CompactStandardLibrary; ledger f: HistoricMerkleTree<33, Boolean>;",
+            ),
+            (
+                "nested Map<K, MerkleTree<33, T>>",
+                "import CompactStandardLibrary; ledger f: Map<Boolean, MerkleTree<33, Boolean>>;",
+            ),
+            (
+                "generic module MerkleTree depth 1",
+                r#"
+                import CompactStandardLibrary;
+                module M<#n> { ledger f: MerkleTree<n, Boolean>; }
+                import M<1>;
+                "#,
+            ),
+            (
+                "generic module MerkleTree depth 33",
+                r#"
+                import CompactStandardLibrary;
+                module M<#n> { ledger f: MerkleTree<n, Boolean>; }
+                import M<33>;
+                "#,
+            ),
+        ];
+
+        for (label, src) in invalid_cases {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file("invalid.compact", *src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "case `{label}` failed to parse: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                checked
+                    .diagnostics
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.contains("2 <= depth <= 32")),
+                "case `{label}` expected depth bounds error, got: {:?}",
+                checked.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_top_level_exported_generic_circuits() {
+        let invalid_cases: &[(&str, &str)] = &[
+            (
+                "direct export circuit with type param",
+                r#"
+                export circuit id<T>(x: T): T { return x; }
+                "#,
+            ),
+            (
+                "direct export circuit with nat and type params",
+                r#"
+                export circuit last<#D, E>(v: Vector<D, E>, dflt: E): E {
+                  return fold((a: E, e: E) => e, dflt, v);
+                }
+                "#,
+            ),
+            (
+                "export list referencing generic circuit",
+                r#"
+                circuit id<T>(x: T): T { return x; }
+                export { id };
+                "#,
+            ),
+            (
+                "export list re-exporting module generic circuit",
+                r#"
+                module M {
+                  export circuit id<T>(x: T): T { return x; }
+                }
+                import M;
+                export { id };
+                "#,
+            ),
+            (
+                "export list re-exporting stdlib generic circuit",
+                r#"
+                import CompactStandardLibrary;
+                export { merkleTreePathRootNoLeafHash };
+                "#,
+            ),
+            (
+                "overloaded concrete and generic circuit exported via export list",
+                r#"
+                circuit id(x: Field): Field { return x; }
+                circuit id<T>(x: T): T { return x; }
+                export { id };
+                "#,
+            ),
+        ];
+
+        for (label, src) in invalid_cases {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file("test.compact", *src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "case `{label}` failed to parse: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                checked.diagnostics.diagnostics.iter().any(|d| d
+                    .message
+                    .contains("cannot export type-parameterized function")),
+                "case `{label}` expected top-level generic export error, got: {:?}",
+                checked.diagnostics
+            );
+        }
+
+        // Generic circuits exported from modules (and instantiated concrete circuits from
+        // generic modules re-exported at top level) remain valid.
+        let valid_src = r#"
+            module M {
+              export circuit id<T>(x: T): T { return x; }
+            }
+            module N<T> {
+              export circuit wrap(x: T): T { return x; }
+            }
+            import M;
+            import N<Field>;
+            export { wrap };
+            export circuit main(x: Field): Field { return id<Field>(x); }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("valid.compact", valid_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "valid module generic export failed: {:?}",
+            checked.diagnostics
+        );
+    }
+
+    #[test]
+    fn generic_witness_declarations_and_monomorphization() {
+        let valid_src = r#"
+            struct Pair<X, Y> { x: X; y: Y; }
+            witness P<#D, E>(x: E): Vector<D, E>;
+            witness inspect<Q>(x: Q): Field;
+
+            module M<A> {
+              witness W<C>(x: A): C;
+              circuit id(q: A): A { return q; }
+              export circuit T<B>(q: A): B { return W<B>(id(q)); }
+            }
+            import M<Field>;
+            import M<Boolean>;
+
+            module ModWitness<A> {
+              export witness fetch<#N, E>(x: A): Vector<N, E>;
+            }
+            import ModWitness<Field> prefix mw_;
+
+            export circuit call_top(n: Field, b: Boolean): Vector<2, Field> {
+              const k = disclose(inspect<Pair<Boolean, Field>>(Pair<Boolean, Field>{ x: b, y: n }));
+              const v = disclose(mw_fetch<2, Field>(k));
+              assert(v[0] == v[0], "ok");
+              return disclose(P<2, Field>(n));
+            }
+            export circuit foo1(x: Field): Boolean { return disclose(T<Boolean>(x)); }
+            export circuit foo2(x: Field): Field { return disclose(T<Field>(x)); }
+            export circuit foo3(x: Boolean): Boolean { return disclose(T<Boolean>(x)); }
+            export circuit foo4(x: Boolean): Field { return disclose(T<Field>(x)); }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("valid.compact", valid_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "valid generic witness failed: {:?}",
+            checked.diagnostics
+        );
+        // Expected instantiated witnesses: inspect, mw_fetch, P, and 4 instantiations of M::W.
+        assert_eq!(checked.program.witnesses.len(), 7);
+        assert!(
+            checked.program.witnesses.iter().any(|w| {
+                w.name == "P"
+                    && w.ret_type
+                        == compact_hir::Type::Vector(2, Box::new(compact_hir::Type::Field))
+            }),
+            "expected instantiated witness `P`, got: {:?}",
+            checked.program.witnesses
+        );
+        // Circuits calling generic witnesses must be marked impure.
+        for cname in ["call_top", "foo1", "foo2", "foo3", "foo4"] {
+            let c = checked
+                .program
+                .circuits
+                .iter()
+                .find(|c| c.name == cname)
+                .unwrap_or_else(|| panic!("missing circuit {cname}"));
+            assert!(
+                !c.pure,
+                "circuit `{cname}` calling generic witness must be impure"
+            );
+        }
+
+        // Undisclosed generic witness return value must be rejected by WPP.
+        let undisclosed_src = r#"
+            witness P<#D, E>(x: E): Vector<D, E>;
+            export circuit leak(n: Field): Vector<2, Field> {
+              return P<2, Field>(n);
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("wpp.compact", undisclosed_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            checked
+                .diagnostics
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("disclose")),
+            "expected WPP error for undisclosed generic witness, got: {:?}",
+            checked.diagnostics
+        );
+
+        // Invalid generic witness usages must produce errors.
+        let invalid_cases: &[(&str, &str)] = &[
+            (
+                "nat passed to type parameter of generic witness",
+                r#"
+                witness P<D, E>(x: E): Vector<D, E>;
+                export circuit bad(n: Field): Vector<2, Field> {
+                  return disclose(P<2, Field>(n));
+                }
+                "#,
+            ),
+            (
+                "wrong generic argument count for witness",
+                r#"
+                witness P<#D, E>(x: E): Vector<D, E>;
+                export circuit bad(n: Field): Vector<2, Field> {
+                  return disclose(P<2, Field, Boolean>(n));
+                }
+                "#,
+            ),
+            (
+                "generic witness called without generic arguments",
+                r#"
+                witness P<T>(x: T): T;
+                export circuit bad(n: Field): Field {
+                  return disclose(P(n));
+                }
+                "#,
+            ),
+            (
+                "type parameter applied to generic args inside witness signature",
+                r#"
+                struct S<X, Y> { x: X; y: Y; }
+                witness W<S, B, C>(x: S<B, C>): Field;
+                export circuit bad(b: Boolean, n: Field): Field {
+                  return disclose(W<S<Boolean, Field>, Boolean, Field>(S<Boolean, Field>{ x: b, y: n }));
+                }
+                "#,
+            ),
+            (
+                "pure circuit calling generic witness",
+                r#"
+                witness P<T>(x: T): T;
+                export pure circuit bad(n: Field): Field {
+                  return disclose(P<Field>(n));
+                }
+                "#,
+            ),
+            (
+                "top-level exported generic witness",
+                r#"
+                export witness P<T>(x: T): T;
+                "#,
+            ),
+        ];
+
+        for (label, src) in invalid_cases {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file("invalid.compact", *src);
             let file = sm.get(id);
             let parsed = parse(file);
             assert!(
