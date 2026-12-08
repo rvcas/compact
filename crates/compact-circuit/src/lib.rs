@@ -1410,6 +1410,32 @@ impl<'a> CircuitLowerer<'a> {
         }
     }
 
+    fn emit_guarded_constrain_bits(
+        &mut self,
+        guard: &CircuitVal,
+        val: CircuitVal,
+        bits: u32,
+        hint: Option<&str>,
+    ) -> CircuitVar {
+        let out = self.fresh_var(hint.unwrap_or("t"));
+        if guard.is_const_true() {
+            self.instructions
+                .push(CircuitInstr::Copy { val, output: out });
+        } else {
+            self.instructions.push(CircuitInstr::CondSelect {
+                bit: guard.clone(),
+                a: val,
+                b: CircuitVal::Imm(0),
+                output: out,
+            });
+        }
+        self.instructions.push(CircuitInstr::ConstrainBits {
+            val: CircuitVal::Var(out),
+            bits,
+        });
+        out
+    }
+
     fn emit_not(&mut self, val: &CircuitVal) -> CircuitVal {
         if val.is_const_true() {
             return CircuitVal::FALSE;
@@ -1744,7 +1770,7 @@ impl<'a> CircuitLowerer<'a> {
     ) -> Option<(Vec<CircuitVal>, Vec<HostVar>)> {
         let mut ret_vals: Option<(Vec<CircuitVal>, Vec<HostVar>)> = None;
 
-        for stmt in stmts {
+        for (idx, stmt) in stmts.iter().enumerate() {
             match stmt {
                 Stmt::Const {
                     local, name, init, ..
@@ -1781,10 +1807,45 @@ impl<'a> CircuitLowerer<'a> {
                     let mut else_scope = scope.clone();
                     let else_ret = self.lower_stmts(else_branch, &mut else_scope, &else_guard);
 
+                    let rest = &stmts[idx + 1..];
                     match (then_ret, else_ret) {
                         (Some((t, th)), Some((e, eh))) => {
                             let merged_h = if th.is_empty() { eh } else { th };
                             ret_vals = Some((self.select_wires(&cond_val, t, e), merged_h));
+                            break;
+                        }
+                        (Some((t, th)), None) if !rest.is_empty() => {
+                            let rest_guard = if stmts_have_effects(rest, self.program) {
+                                let not_cond = self.emit_not(&cond_val);
+                                self.combine_guard(guard, &not_cond)
+                            } else {
+                                guard.clone()
+                            };
+                            let rest_ret = self.lower_stmts(rest, &mut else_scope, &rest_guard);
+                            ret_vals = match rest_ret {
+                                Some((e, eh)) => {
+                                    let merged_h = if th.is_empty() { eh } else { th };
+                                    Some((self.select_wires(&cond_val, t, e), merged_h))
+                                }
+                                None => Some((t, th)),
+                            };
+                            break;
+                        }
+                        (None, Some((e, eh))) if !rest.is_empty() => {
+                            let rest_guard = if stmts_have_effects(rest, self.program) {
+                                self.combine_guard(guard, &cond_val)
+                            } else {
+                                guard.clone()
+                            };
+                            let rest_ret = self.lower_stmts(rest, &mut then_scope, &rest_guard);
+                            ret_vals = match rest_ret {
+                                Some((t, th)) => {
+                                    let merged_h = if th.is_empty() { eh } else { th };
+                                    Some((self.select_wires(&cond_val, t, e), merged_h))
+                                }
+                                None => Some((e, eh)),
+                            };
+                            break;
                         }
                         (Some(t), None) => ret_vals = Some(t),
                         (None, Some(e)) => ret_vals = Some(e),
@@ -2241,13 +2302,7 @@ impl<'a> CircuitLowerer<'a> {
                         if *n == 0 {
                             (Vec::new(), Vec::new())
                         } else if *n <= FIELD_BYTES {
-                            let out = self.fresh_var(hint.unwrap_or("t"));
-                            self.instructions
-                                .push(CircuitInstr::Copy { val, output: out });
-                            self.instructions.push(CircuitInstr::ConstrainBits {
-                                val: CircuitVal::Var(out),
-                                bits: *n * 8,
-                            });
+                            let out = self.emit_guarded_constrain_bits(guard, val, *n * 8, hint);
                             (vec![CircuitVal::Var(out)], Vec::new())
                         } else {
                             let total_wires = (*n as usize).div_ceil(FIELD_BYTES as usize);
@@ -2272,13 +2327,7 @@ impl<'a> CircuitLowerer<'a> {
                         } else {
                             wires.into_iter().last().unwrap_or(CircuitVal::Imm(0))
                         };
-                        let out = self.fresh_var(hint.unwrap_or("t"));
-                        self.instructions
-                            .push(CircuitInstr::Copy { val, output: out });
-                        self.instructions.push(CircuitInstr::ConstrainBits {
-                            val: CircuitVal::Var(out),
-                            bits: *bits,
-                        });
+                        let out = self.emit_guarded_constrain_bits(guard, val, *bits, hint);
                         (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (
@@ -2307,18 +2356,30 @@ impl<'a> CircuitLowerer<'a> {
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
-                        let out = self.fresh_var(hint.unwrap_or("t"));
+                        let raw = self.fresh_var(hint.unwrap_or("t"));
                         self.instructions.push(CircuitInstr::Encode {
                             input: val,
-                            outputs: vec![out],
+                            outputs: vec![raw],
                         });
                         if let Type::Uint(bits) = dst_u {
-                            self.instructions.push(CircuitInstr::ConstrainBits {
-                                val: CircuitVal::Var(out),
-                                bits,
-                            });
+                            if guard.is_const_true() {
+                                self.instructions.push(CircuitInstr::ConstrainBits {
+                                    val: CircuitVal::Var(raw),
+                                    bits,
+                                });
+                                (vec![CircuitVal::Var(raw)], Vec::new())
+                            } else {
+                                let out = self.emit_guarded_constrain_bits(
+                                    guard,
+                                    CircuitVal::Var(raw),
+                                    bits,
+                                    hint,
+                                );
+                                (vec![CircuitVal::Var(out)], Vec::new())
+                            }
+                        } else {
+                            (vec![CircuitVal::Var(raw)], Vec::new())
                         }
-                        (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (Type::Field, Type::Uint(bits)) => {
                         let val = self
@@ -2326,13 +2387,7 @@ impl<'a> CircuitLowerer<'a> {
                             .into_iter()
                             .next()
                             .unwrap_or(CircuitVal::Imm(0));
-                        let out = self.fresh_var(hint.unwrap_or("t"));
-                        self.instructions
-                            .push(CircuitInstr::Copy { val, output: out });
-                        self.instructions.push(CircuitInstr::ConstrainBits {
-                            val: CircuitVal::Var(out),
-                            bits: *bits,
-                        });
+                        let out = self.emit_guarded_constrain_bits(guard, val, *bits, hint);
                         (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (Type::Field, Type::Bytes(n)) => {
@@ -2344,13 +2399,7 @@ impl<'a> CircuitLowerer<'a> {
                         if *n == 0 {
                             (Vec::new(), Vec::new())
                         } else if *n <= FIELD_BYTES {
-                            let out = self.fresh_var(hint.unwrap_or("t"));
-                            self.instructions
-                                .push(CircuitInstr::Copy { val, output: out });
-                            self.instructions.push(CircuitInstr::ConstrainBits {
-                                val: CircuitVal::Var(out),
-                                bits: *n * 8,
-                            });
+                            let out = self.emit_guarded_constrain_bits(guard, val, *n * 8, hint);
                             (vec![CircuitVal::Var(out)], Vec::new())
                         } else {
                             let hi = self.fresh_var("hi");
@@ -2840,9 +2889,21 @@ impl<'a> CircuitLowerer<'a> {
                     .into_iter()
                     .next()
                     .unwrap_or(CircuitVal::Imm(0));
+                let input = if guard.is_const_true() {
+                    val
+                } else {
+                    let safe_val = self.fresh_var("t");
+                    self.instructions.push(CircuitInstr::CondSelect {
+                        bit: guard.clone(),
+                        a: val,
+                        b: CircuitVal::Imm(1),
+                        output: safe_val,
+                    });
+                    CircuitVal::Var(safe_val)
+                };
                 let out = self.fresh_var(hint.unwrap_or("inv"));
                 self.instructions.push(CircuitInstr::Inv {
-                    a: val,
+                    a: input,
                     output: out,
                 });
                 (vec![CircuitVal::Var(out)], Vec::new())
@@ -3196,7 +3257,7 @@ impl<'a> CircuitLowerer<'a> {
                 let byte_vals = self.unpack_bytes_wires(&raw_bytes, *len);
                 let mut offset = 0usize;
                 (
-                    self.lower_deserialize_from_bytes(target_ty, &byte_vals, &mut offset),
+                    self.lower_deserialize_from_bytes(target_ty, &byte_vals, &mut offset, guard),
                     Vec::new(),
                 )
             }
@@ -4644,6 +4705,7 @@ impl<'a> CircuitLowerer<'a> {
         ty: &Type,
         byte_vals: &[CircuitVal],
         offset: &mut usize,
+        guard: &CircuitVal,
     ) -> Vec<CircuitVal> {
         match self.program.underlying_type(ty).clone() {
             Type::Boolean => {
@@ -4666,10 +4728,16 @@ impl<'a> CircuitLowerer<'a> {
                 *offset += nbytes;
                 let packed = self.pack_bytes_wires(slice);
                 if bits < (nbytes as u32) * 8 {
-                    self.instructions.push(CircuitInstr::ConstrainBits {
-                        val: packed[0].clone(),
-                        bits,
-                    });
+                    if guard.is_const_true() {
+                        self.instructions.push(CircuitInstr::ConstrainBits {
+                            val: packed[0].clone(),
+                            bits,
+                        });
+                    } else {
+                        let out =
+                            self.emit_guarded_constrain_bits(guard, packed[0].clone(), bits, None);
+                        return vec![CircuitVal::Var(out)];
+                    }
                 }
                 packed
             }
@@ -4736,14 +4804,14 @@ impl<'a> CircuitLowerer<'a> {
             Type::Vector(len, elem) => {
                 let mut out = Vec::new();
                 for _ in 0..len {
-                    out.extend(self.lower_deserialize_from_bytes(&elem, byte_vals, offset));
+                    out.extend(self.lower_deserialize_from_bytes(&elem, byte_vals, offset, guard));
                 }
                 out
             }
             Type::Tuple(elems) => {
                 let mut out = Vec::new();
                 for e in elems {
-                    out.extend(self.lower_deserialize_from_bytes(&e, byte_vals, offset));
+                    out.extend(self.lower_deserialize_from_bytes(&e, byte_vals, offset, guard));
                 }
                 out
             }
@@ -4755,7 +4823,7 @@ impl<'a> CircuitLowerer<'a> {
             | Type::MerkleTreePath(_, _) => {
                 let mut out = Vec::new();
                 for (_, fty) in self.program.struct_fields_of(ty).unwrap_or_default() {
-                    out.extend(self.lower_deserialize_from_bytes(&fty, byte_vals, offset));
+                    out.extend(self.lower_deserialize_from_bytes(&fty, byte_vals, offset, guard));
                 }
                 out
             }
@@ -4932,6 +5000,40 @@ fn stmts_have_effects(stmts: &[Stmt], program: &Program) -> bool {
     })
 }
 
+fn cast_needs_guard(program: &Program, src_ty: &Type, dst_ty: &Type) -> bool {
+    let src_u = program.underlying_type(src_ty);
+    let dst_u = program.underlying_type(dst_ty);
+    match (src_u, dst_u) {
+        (Type::Field, Type::Uint(_)) => true,
+        (Type::Field, Type::Bytes(n)) => *n > 0 && *n <= FIELD_BYTES,
+        (Type::Uint(src_bits), Type::Bytes(n)) => *n > 0 && *n <= FIELD_BYTES && *src_bits > *n * 8,
+        (Type::Bytes(n), Type::Uint(bits)) => *n * 8 > *bits,
+        (Type::CurveField(CurveFieldKind::JubjubScalar), Type::Uint(_)) => true,
+        _ => false,
+    }
+}
+
+fn type_deserialize_needs_guard(program: &Program, ty: &Type) -> bool {
+    match program.underlying_type(ty) {
+        Type::Uint(bits) => *bits > 0 && *bits % 8 != 0,
+        Type::Vector(_, elem) => type_deserialize_needs_guard(program, elem),
+        Type::Tuple(elems) => elems
+            .iter()
+            .any(|e| type_deserialize_needs_guard(program, e)),
+        Type::Struct(_)
+        | Type::Maybe(_)
+        | Type::Either(_, _)
+        | Type::MerkleTreeDigest
+        | Type::MerkleTreePathEntry
+        | Type::MerkleTreePath(_, _) => program
+            .struct_fields_of(ty)
+            .unwrap_or_default()
+            .iter()
+            .any(|(_, fty)| type_deserialize_needs_guard(program, fty)),
+        _ => false,
+    }
+}
+
 fn expr_has_effects(expr: &Expr, program: &Program) -> bool {
     match &expr.kind {
         ExprKind::LedgerCall { .. }
@@ -4939,10 +5041,21 @@ fn expr_has_effects(expr: &Expr, program: &Program) -> bool {
         | ExprKind::NativeWitness { .. }
         | ExprKind::ContractCall { .. }
         | ExprKind::Emit { .. }
-        | ExprKind::Assert { .. } => true,
+        | ExprKind::Assert { .. }
+        | ExprKind::FieldInv(_) => true,
         ExprKind::CircuitCall { circuit, args } => {
-            !program.circuit(*circuit).pure || args.iter().any(|a| expr_has_effects(a, program))
+            let callee = program.circuit(*circuit);
+            !callee.pure
+                || stmts_have_effects(&callee.body, program)
+                || args.iter().any(|a| expr_has_effects(a, program))
         }
+        ExprKind::Cast {
+            expr: operand,
+            target,
+        } => cast_needs_guard(program, &operand.ty, target) || expr_has_effects(operand, program),
+        ExprKind::Deserialize {
+            target_ty, bytes, ..
+        } => type_deserialize_needs_guard(program, target_ty) || expr_has_effects(bytes, program),
         ExprKind::Tuple(elems) | ExprKind::Vector(elems) | ExprKind::BytesPack(elems) => {
             elems.iter().any(|e| expr_has_effects(e, program))
         }
@@ -4951,7 +5064,6 @@ fn expr_has_effects(expr: &Expr, program: &Program) -> bool {
         }
         ExprKind::StructLit { fields } => fields.iter().any(|(_, e)| expr_has_effects(e, program)),
         ExprKind::Unary { operand, .. }
-        | ExprKind::Cast { expr: operand, .. }
         | ExprKind::Disclose(operand)
         | ExprKind::PersistentHash { arg: operand, .. }
         | ExprKind::Keccak256 { arg: operand, .. }
@@ -4959,13 +5071,11 @@ fn expr_has_effects(expr: &Expr, program: &Program) -> bool {
         | ExprKind::TransientHash { arg: operand, .. }
         | ExprKind::DegradeToTransient(operand)
         | ExprKind::UpgradeFromTransient(operand)
-        | ExprKind::FieldInv(operand)
         | ExprKind::EcNeg(operand)
         | ExprKind::EcMulGenerator(operand)
         | ExprKind::HashToCurve { arg: operand, .. }
         | ExprKind::PointCoord { point: operand, .. }
         | ExprKind::Serialize { value: operand, .. }
-        | ExprKind::Deserialize { bytes: operand, .. }
         | ExprKind::MerkleTreePathRoot { path: operand, .. }
         | ExprKind::FieldAccess { base: operand, .. }
         | ExprKind::Slice { base: operand, .. }

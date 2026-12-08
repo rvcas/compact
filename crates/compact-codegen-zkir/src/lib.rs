@@ -1326,4 +1326,238 @@ export circuit tier_showcase(a: Uint<16>, b: Uint<16>, flag: Boolean): Bytes<32>
             total_o3l_rows as isize - total_default_rows as isize
         );
     }
+
+    #[test]
+    fn guarded_cast_constrain_bits_succeeds_in_untaken_branches() {
+        use midnight_transient_crypto::curve::Fr;
+        use midnight_transient_crypto::proofs::{KeyLocation, ProofPreimage};
+        use midnight_zkir::Instruction;
+        use midnight_zkir::ir::Operand;
+        use std::borrow::Cow;
+
+        let cases: &[(&str, &str)] = &[
+            (
+                "if_else_cast",
+                r#"
+                ledger sink: Field;
+                export circuit test(cond: Boolean, big: Field): Uint<8> {
+                  sink = 1;
+                  if (cond) {
+                    return disclose(big as Uint<8>);
+                  } else {
+                    return 0 as Uint<8>;
+                  }
+                }
+                "#,
+            ),
+            (
+                "ternary_cast",
+                r#"
+                ledger sink: Field;
+                export circuit test(cond: Boolean, big: Field): Uint<8> {
+                  sink = 1;
+                  return cond ? disclose(big as Uint<8>) : (0 as Uint<8>);
+                }
+                "#,
+            ),
+            (
+                "early_return_cast",
+                r#"
+                ledger sink: Field;
+                export circuit test(cond: Boolean, big: Field): Uint<8> {
+                  sink = 1;
+                  if (!cond) {
+                    return 0 as Uint<8>;
+                  }
+                  return disclose(big as Uint<8>);
+                }
+                "#,
+            ),
+            (
+                "pure_helper_cast",
+                r#"
+                ledger sink: Field;
+                pure circuit narrow(x: Field): Uint<8> {
+                  return x as Uint<8>;
+                }
+                export circuit test(cond: Boolean, big: Field): Uint<8> {
+                  sink = 1;
+                  if (cond) {
+                    return disclose(narrow(big));
+                  } else {
+                    return 0 as Uint<8>;
+                  }
+                }
+                "#,
+            ),
+            (
+                "cast_then_less_than_in_untaken_branch",
+                r#"
+                ledger sink: Field;
+                export circuit test(cond: Boolean, big: Field): Uint<8> {
+                  sink = 1;
+                  if (cond) {
+                    const x: Uint<8> = big as Uint<8>;
+                    assert(x < 200, "too big");
+                    return disclose(x);
+                  } else {
+                    return 0 as Uint<8>;
+                  }
+                }
+                "#,
+            ),
+        ];
+
+        let tiers = [
+            compact_circuit::OptOptions {
+                level: compact_circuit::OptLevel::Default,
+                ledger_opt: false,
+            },
+            compact_circuit::OptOptions {
+                level: compact_circuit::OptLevel::O2,
+                ledger_opt: false,
+            },
+            compact_circuit::OptOptions {
+                level: compact_circuit::OptLevel::O3,
+                ledger_opt: false,
+            },
+        ];
+
+        for &(label, src) in cases {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file(format!("{label}.compact"), src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "{label}: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                !checked.diagnostics.has_errors(),
+                "{label}: {:?}",
+                checked.diagnostics
+            );
+
+            for opts in tiers {
+                let prog = compact_circuit::lower_to_circuits_with_options(&checked.program, opts);
+                assert_eq!(prog.circuits.len(), 1, "{label}");
+                let z = generate_zkir(&prog.circuits[0]).unwrap();
+                let mut ir = z.ir;
+                ir.do_communications_commitment = false;
+
+                // Collect the constant `sink = 1;` Impact transcript inputs emitted by `ir`.
+                let public_transcript_inputs: Vec<Fr> = ir
+                    .instructions
+                    .iter()
+                    .flat_map(|instr| match instr {
+                        Instruction::Impact { inputs, .. } => inputs
+                            .iter()
+                            .map(|op| match op {
+                                Operand::Immediate(v) => *v,
+                                other => panic!("expected immediate impact operand, got {other:?}"),
+                            })
+                            .collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    })
+                    .collect();
+
+                let run = |cond: u64, big: u64| {
+                    let preimage = ProofPreimage {
+                        inputs: vec![Fr::from(cond), Fr::from(big)],
+                        private_transcript: vec![],
+                        public_transcript_inputs: public_transcript_inputs.clone(),
+                        public_transcript_outputs: vec![],
+                        binding_input: Fr::from(0u64),
+                        communications_commitment: None,
+                        key_location: KeyLocation(Cow::Borrowed("test")),
+                    };
+                    preimage.check(&ir)
+                };
+
+                // Untaken branch with big = 300 (> 255) must succeed.
+                run(0, 300).unwrap_or_else(|e| {
+                    panic!("{label} ({opts:?}): untaken branch with big=300 failed: {e}")
+                });
+
+                // Taken branch with big = 42 (fits in Uint<8>) must succeed.
+                run(1, 42).unwrap_or_else(|e| {
+                    panic!("{label} ({opts:?}): taken branch with big=42 failed: {e}")
+                });
+
+                // Taken branch with big = 300 (> 255) must fail constrain_bits(8).
+                let err = run(1, 300).expect_err(&format!(
+                    "{label} ({opts:?}): taken branch with big=300 unexpectedly succeeded"
+                ));
+                assert!(
+                    err.to_string().contains("Bit bound failed"),
+                    "{label} ({opts:?}): unexpected error for big=300 in taken branch: {err}"
+                );
+            }
+        }
+
+        // Also verify `Field as Bytes<1>` in an untaken branch succeeds when big = 300.
+        let bytes_cast_src = r#"
+            ledger sink: Field;
+            export circuit test(cond: Boolean, big: Field): Bytes<1> {
+              sink = 1;
+              if (cond) {
+                return disclose(big as Bytes<1>);
+              } else {
+                return default<Bytes<1>>;
+              }
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("bytes_cast.compact", bytes_cast_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "{:?}",
+            checked.diagnostics
+        );
+        for opts in tiers {
+            let prog = compact_circuit::lower_to_circuits_with_options(&checked.program, opts);
+            let z = generate_zkir(&prog.circuits[0]).unwrap();
+            let mut ir = z.ir;
+            ir.do_communications_commitment = false;
+            let public_transcript_inputs: Vec<Fr> = ir
+                .instructions
+                .iter()
+                .flat_map(|instr| match instr {
+                    Instruction::Impact { inputs, .. } => inputs
+                        .iter()
+                        .map(|op| match op {
+                            Operand::Immediate(v) => *v,
+                            other => panic!("expected immediate impact operand, got {other:?}"),
+                        })
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            let run = |cond: u64, big: u64| {
+                ProofPreimage {
+                    inputs: vec![Fr::from(cond), Fr::from(big)],
+                    private_transcript: vec![],
+                    public_transcript_inputs: public_transcript_inputs.clone(),
+                    public_transcript_outputs: vec![],
+                    binding_input: Fr::from(0u64),
+                    communications_commitment: None,
+                    key_location: KeyLocation(Cow::Borrowed("test")),
+                }
+                .check(&ir)
+            };
+            run(0, 300).unwrap_or_else(|e| panic!("bytes_cast ({opts:?}) untaken failed: {e}"));
+            run(1, 42).unwrap_or_else(|e| panic!("bytes_cast ({opts:?}) taken valid failed: {e}"));
+            let err = run(1, 300).expect_err("bytes_cast taken overflow must fail");
+            assert!(
+                err.to_string().contains("Bit bound failed"),
+                "bytes_cast unexpected error: {err}"
+            );
+        }
+    }
 }
