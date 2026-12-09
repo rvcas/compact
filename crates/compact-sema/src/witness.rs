@@ -245,7 +245,7 @@ impl<'a> WitnessChecker<'a> {
                     value: Some(expr), ..
                 } => {
                     let t = self.check_expr(expr, param_taints, locals, guard_taint);
-                    ret_taint = ret_taint.merge(&t);
+                    ret_taint = ret_taint.merge(&t).merge(guard_taint);
                 }
                 Stmt::Return { value: None, .. } => {}
             }

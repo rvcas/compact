@@ -155,6 +155,7 @@ fn check_impl(
         instantiating_module_files: HashSet::new(),
         new_type_adts: HashMap::new(),
         const_int_locals: HashMap::new(),
+        uint_max_locals: HashMap::new(),
         loop_index_locals: HashSet::new(),
         block_consts: Vec::new(),
         next_mod_instance: 0,
@@ -447,6 +448,7 @@ struct Analyzer<'a> {
     instantiating_module_files: HashSet<String>,
     new_type_adts: HashMap<NewTypeId, LedgerAdt>,
     const_int_locals: HashMap<LocalId, u128>,
+    uint_max_locals: HashMap<LocalId, u128>,
     loop_index_locals: HashSet<LocalId>,
     block_consts: Vec<HashSet<String>>,
     next_mod_instance: usize,
@@ -942,18 +944,26 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn read_generic_params(&self, start: u32, end: u32) -> Vec<GenericParamDef> {
-        self.units
-            .ast()
-            .extra_nodes(start, end)
-            .map(|gp_node| {
-                let gp = self.units.ast().generic_param(gp_node);
-                GenericParamDef {
-                    name: self.text(gp.name_token).to_owned(),
-                    is_nat: gp.is_nat,
-                }
-            })
-            .collect()
+    fn read_generic_params(&mut self, start: u32, end: u32) -> Vec<GenericParamDef> {
+        let gp_nodes: Vec<_> = self.units.ast().extra_nodes(start, end).collect();
+        let mut seen = HashSet::with_capacity(gp_nodes.len());
+        let mut out = Vec::with_capacity(gp_nodes.len());
+        for gp_node in gp_nodes {
+            let gp = self.units.ast().generic_param(gp_node);
+            let name = self.text(gp.name_token).to_owned();
+            if !seen.insert(name.clone()) {
+                self.diagnostics.push(CompactDiagnostic::error(
+                    self.units.file(),
+                    self.units.ast().token_span(gp.name_token),
+                    format!("duplicate generic parameter name `{name}`"),
+                ));
+            }
+            out.push(GenericParamDef {
+                name,
+                is_nat: gp.is_nat,
+            });
+        }
+        out
     }
 
     fn run(&mut self) {
@@ -1072,12 +1082,23 @@ impl<'a> Analyzer<'a> {
         let mut pending_implements_nodes: Vec<(UnitId, NodeIndex)> = Vec::new();
 
         // Pass 1a-0: register module templates first so imports can reference modules in any order.
+        let mut seen_modules: HashSet<String> = HashSet::new();
         for &(du, decl) in &decls {
             let prev = self.units.switch(du);
             if self.units.ast().node_tag(decl) == NodeTag::ModuleDecl {
                 let m = self.units.ast().module_decl(decl);
                 let name = self.text(m.name_token).to_owned();
+                let name_span = self.units.ast().token_span(m.name_token);
                 let gparams = self.read_generic_params(m.gparams_start, m.gparams_end);
+                if !seen_modules.insert(name.clone()) {
+                    self.diagnostics.push(CompactDiagnostic::error(
+                        self.units.file(),
+                        name_span,
+                        format!("duplicate module `{name}`"),
+                    ));
+                    self.units.switch(prev);
+                    continue;
+                }
                 let body_decls: Vec<_> = self
                     .units
                     .ast()
@@ -1912,7 +1933,7 @@ impl<'a> Analyzer<'a> {
                     for &d in &top_decls {
                         if self.units.ast().node_tag(d) == NodeTag::ModuleDecl {
                             let md = self.units.ast().module_decl(d);
-                            let mname = self.text(md.name_token);
+                            let mname = self.text(md.name_token).to_owned();
                             if mname == stem || matching_mod.is_none() {
                                 let gparams =
                                     self.read_generic_params(md.gparams_start, md.gparams_end);
@@ -1923,7 +1944,7 @@ impl<'a> Analyzer<'a> {
                                     .collect();
                                 matching_mod = Some(ModuleTemplate {
                                     unit: mod_unit,
-                                    name: mname.to_owned(),
+                                    name: mname,
                                     gparams,
                                     decls: body_decls,
                                     outer_scope: ScopeEnv {
@@ -2222,7 +2243,9 @@ impl<'a> Analyzer<'a> {
                     let raw = self.text(self.units.ast().node_main_token(arg)).to_owned();
                     if let Some(n) = compact_ast::parse_nat_u32(&raw) {
                         env.nats.insert(gp.name.clone(), n);
-                    } else if let Some((_, bw)) = compact_ast::nat_literal_bit_width(&raw) {
+                    } else if let Some((false, bw)) =
+                        compact_ast::nat_literal_exclusive_bit_width(&raw)
+                    {
                         env.big_nat_bits.insert(gp.name.clone(), bw);
                     } else {
                         self.diagnostics.push(CompactDiagnostic::error(
@@ -2284,7 +2307,9 @@ impl<'a> Analyzer<'a> {
                     if let Some(n) = compact_ast::parse_nat_u32(&raw) {
                         vals.push(GenericArgVal::Nat(n));
                         env.nats.insert(gp.name.clone(), n);
-                    } else if let Some((_, bw)) = compact_ast::nat_literal_bit_width(&raw) {
+                    } else if let Some((false, bw)) =
+                        compact_ast::nat_literal_exclusive_bit_width(&raw)
+                    {
                         vals.push(GenericArgVal::BigNat(raw));
                         env.big_nat_bits.insert(gp.name.clone(), bw);
                     } else {
@@ -3142,7 +3167,16 @@ impl<'a> Analyzer<'a> {
                             let bits = if self.units.ast().node_tag(hi_node) == NodeTag::TypeNamed {
                                 let hname = self.text(self.units.ast().node_main_token(hi_node));
                                 if let Some(&n) = self.scope.generics.nats.get(hname) {
-                                    32 - n.leading_zeros()
+                                    if n == 0 {
+                                        self.diagnostics.push(CompactDiagnostic::error(
+                                            self.units.file(),
+                                            self.units.ast().node_span(hi_node),
+                                            "`Uint` range upper bound must be at least 1 (the range end is exclusive)",
+                                        ));
+                                        return None;
+                                    }
+                                    let max_val = n - 1;
+                                    32 - max_val.leading_zeros()
                                 } else if let Some(&bw) =
                                     self.scope.generics.big_nat_bits.get(hname)
                                 {
@@ -3159,8 +3193,16 @@ impl<'a> Analyzer<'a> {
                                 let raw = self
                                     .text(self.units.ast().node_main_token(hi_node))
                                     .to_owned();
-                                match compact_ast::nat_literal_bit_width(&raw) {
-                                    Some((_is_zero, bw)) => bw,
+                                match compact_ast::nat_literal_exclusive_bit_width(&raw) {
+                                    Some((true, _)) => {
+                                        self.diagnostics.push(CompactDiagnostic::error(
+                                            self.units.file(),
+                                            self.units.ast().node_span(hi_node),
+                                            "`Uint` range upper bound must be at least 1 (the range end is exclusive)",
+                                        ));
+                                        return None;
+                                    }
+                                    Some((false, bw)) => bw,
                                     None => {
                                         self.diagnostics.push(CompactDiagnostic::error(
                                             self.units.file(),
@@ -3756,6 +3798,34 @@ impl<'a> Analyzer<'a> {
         stmts
     }
 
+    fn extract_uint_range_max(&self, ty_node: NodeIndex) -> Option<u128> {
+        if self.units.ast().node_tag(ty_node) != NodeTag::TypeGeneric {
+            return None;
+        }
+        let tok = self.units.ast().node_main_token(ty_node);
+        if self.text(tok) != "Uint" {
+            return None;
+        }
+        let data = self.units.ast().node_data(ty_node);
+        let arg_nodes: Vec<_> = self.units.ast().extra_nodes(data.lhs, data.rhs).collect();
+        if arg_nodes.len() != 1 || self.units.ast().node_tag(arg_nodes[0]) != NodeTag::TypeRange {
+            return None;
+        }
+        let rdata = self.units.ast().node_data(arg_nodes[0]);
+        let hi_node = NodeIndex(rdata.rhs);
+        let hi: u128 = match self.units.ast().node_tag(hi_node) {
+            NodeTag::TypeNat => {
+                compact_ast::parse_nat_u128(self.text(self.units.ast().node_main_token(hi_node)))?
+            }
+            NodeTag::TypeNamed => {
+                let hname = self.text(self.units.ast().node_main_token(hi_node));
+                (*self.scope.generics.nats.get(hname)?) as u128
+            }
+            _ => return None,
+        };
+        hi.checked_sub(1)
+    }
+
     fn bind_pattern(
         &mut self,
         pat: NodeIndex,
@@ -4112,8 +4182,12 @@ impl<'a> Analyzer<'a> {
                         init.ty = ann;
                     }
                 }
+                let range_max = stmt.ty.and_then(|tn| self.extract_uint_range_max(tn));
                 let stmt_span = self.units.ast().node_span(node);
                 self.bind_pattern(stmt.pat, init, scope, out, stmt_span);
+                if let (Some(max_val), Some(Stmt::Const { local, .. })) = (range_max, out.last()) {
+                    self.uint_max_locals.insert(*local, max_val);
+                }
             }
             NodeTag::AssignStmt => {
                 let stmt = self.units.ast().assign_stmt(node);
@@ -4761,6 +4835,7 @@ impl<'a> Analyzer<'a> {
                     .collect();
                 let mut prelude: Vec<Stmt> = Vec::new();
                 let mut provided: HashMap<String, Expr> = HashMap::new();
+                let mut explicit_fields: HashSet<String> = HashSet::new();
                 let mut pos_idx = 0usize;
                 for fnode in lit_nodes {
                     if self.units.ast().node_tag(fnode) == NodeTag::SpreadExpr {
@@ -4822,6 +4897,14 @@ impl<'a> Analyzer<'a> {
                             ));
                             return None;
                         };
+                        if !explicit_fields.insert(fname.clone()) {
+                            self.diagnostics.push(CompactDiagnostic::error(
+                                self.units.file(),
+                                self.units.ast().token_span(sf.name_token),
+                                format!("duplicate field `{fname}` in struct literal"),
+                            ));
+                            return None;
+                        }
                         let mut val = self.check_expr(sf.value, scope, Some(expected_ty))?;
                         if !self.coerce_or_check(&mut val, expected_ty) {
                             self.diagnostics.push(CompactDiagnostic::error(
@@ -4851,6 +4934,14 @@ impl<'a> Analyzer<'a> {
                             return None;
                         };
                         pos_idx += 1;
+                        if !explicit_fields.insert(fname.clone()) {
+                            self.diagnostics.push(CompactDiagnostic::error(
+                                self.units.file(),
+                                self.units.ast().node_span(fnode),
+                                format!("duplicate field `{fname}` in struct literal"),
+                            ));
+                            return None;
+                        }
                         let mut val = self.check_expr(fnode, scope, Some(expected_ty))?;
                         if !self.coerce_or_check(&mut val, expected_ty) {
                             self.diagnostics.push(CompactDiagnostic::error(
@@ -5330,6 +5421,8 @@ impl<'a> Analyzer<'a> {
                 }
                 let mut lhs = self.check_expr(NodeIndex(data.lhs), scope, None)?;
                 let mut rhs = self.check_expr(NodeIndex(data.rhs), scope, Some(&lhs.ty))?;
+                let orig_lhs_ty = lhs.ty.clone();
+                let orig_rhs_ty = rhs.ty.clone();
                 if !self.coerce_or_check(&mut rhs, &lhs.ty)
                     && !self.coerce_or_check(&mut lhs, &rhs.ty)
                 {
@@ -5402,7 +5495,53 @@ impl<'a> Analyzer<'a> {
                     | BinaryOp::Ge
                     | BinaryOp::And
                     | BinaryOp::Or => Type::Boolean,
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => lhs.ty.clone(),
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                        if let (Type::Uint(a), Type::Uint(b)) = (
+                            self.underlying_type(&orig_lhs_ty),
+                            self.underlying_type(&orig_rhs_ty),
+                        ) && !matches!(lhs.ty, Type::NewType(_))
+                            && !matches!(lhs.ty, Type::Field)
+                        {
+                            let a_max = match lhs.kind {
+                                ExprKind::IntLit(v) => UintOperandMax::Exact(v),
+                                ExprKind::LocalRef(lid)
+                                    if self.uint_max_locals.contains_key(&lid) =>
+                                {
+                                    UintOperandMax::Exact(self.uint_max_locals[&lid])
+                                }
+                                _ => UintOperandMax::Bits(*a),
+                            };
+                            let b_max = match rhs.kind {
+                                ExprKind::IntLit(v) => UintOperandMax::Exact(v),
+                                ExprKind::LocalRef(lid)
+                                    if self.uint_max_locals.contains_key(&lid) =>
+                                {
+                                    UintOperandMax::Exact(self.uint_max_locals[&lid])
+                                }
+                                _ => UintOperandMax::Bits(*b),
+                            };
+                            let result_bits = match op {
+                                BinaryOp::Add => uint_add_result_bits(a_max, b_max),
+                                BinaryOp::Mul => uint_mul_result_bits(a_max, b_max),
+                                BinaryOp::Sub => match a_max {
+                                    UintOperandMax::Exact(v) => 128 - v.leading_zeros(),
+                                    UintOperandMax::Bits(bits) => bits,
+                                },
+                                _ => unreachable!(),
+                            };
+                            if result_bits > 248 {
+                                self.diagnostics.push(CompactDiagnostic::error(
+                                    self.units.file(),
+                                    span,
+                                    "resulting value might exceed largest representable `Uint` value (for `Field` semantics, cast either operand to `Field`)",
+                                ));
+                                return None;
+                            }
+                            Type::Uint(result_bits)
+                        } else {
+                            lhs.ty.clone()
+                        }
+                    }
                 };
                 Some(Expr {
                     kind: ExprKind::Binary {
@@ -6588,6 +6727,108 @@ impl<'a> Analyzer<'a> {
         })
     }
 
+    fn apply_circuit_call_exprs(
+        &mut self,
+        cid: CircuitId,
+        name: &str,
+        arg_exprs: Vec<Expr>,
+        call_span: Span,
+    ) -> Option<Expr> {
+        let expected_params: Vec<Type> = self.circuit_sigs[cid.0 as usize]
+            .params
+            .iter()
+            .map(|p| p.ty.clone())
+            .collect();
+        let ret_type = self.circuit_sigs[cid.0 as usize].ret_type.clone();
+        if arg_exprs.len() != expected_params.len() {
+            self.diagnostics.push(CompactDiagnostic::error(
+                self.units.file(),
+                call_span,
+                format!(
+                    "circuit `{name}` expects {} argument(s), found {}",
+                    expected_params.len(),
+                    arg_exprs.len()
+                ),
+            ));
+            return None;
+        }
+        let mut coerced = Vec::with_capacity(arg_exprs.len());
+        for (mut arg, expected_ty) in arg_exprs.into_iter().zip(&expected_params) {
+            if !self.coerce_or_check(&mut arg, expected_ty) {
+                self.diagnostics.push(CompactDiagnostic::error(
+                    self.units.file(),
+                    arg.span,
+                    format!(
+                        "argument type mismatch calling `{name}`: expected `{}`, found `{}`",
+                        self.format_type(expected_ty),
+                        self.format_type(&arg.ty)
+                    ),
+                ));
+                return None;
+            }
+            coerced.push(arg);
+        }
+        Some(Expr {
+            kind: ExprKind::CircuitCall {
+                circuit: cid,
+                args: coerced,
+            },
+            ty: ret_type,
+            span: call_span,
+        })
+    }
+
+    fn apply_witness_call_exprs(
+        &mut self,
+        wid: WitnessId,
+        name: &str,
+        arg_exprs: Vec<Expr>,
+        call_span: Span,
+    ) -> Option<Expr> {
+        let expected_params: Vec<Type> = self.witnesses[wid.0 as usize]
+            .params
+            .iter()
+            .map(|p| p.ty.clone())
+            .collect();
+        let ret_type = self.witnesses[wid.0 as usize].ret_type.clone();
+        if arg_exprs.len() != expected_params.len() {
+            self.diagnostics.push(CompactDiagnostic::error(
+                self.units.file(),
+                call_span,
+                format!(
+                    "witness `{name}` expects {} argument(s), found {}",
+                    expected_params.len(),
+                    arg_exprs.len()
+                ),
+            ));
+            return None;
+        }
+        let mut coerced = Vec::with_capacity(arg_exprs.len());
+        for (mut arg, expected_ty) in arg_exprs.into_iter().zip(&expected_params) {
+            if !self.coerce_or_check(&mut arg, expected_ty) {
+                self.diagnostics.push(CompactDiagnostic::error(
+                    self.units.file(),
+                    arg.span,
+                    format!(
+                        "argument type mismatch calling witness `{name}`: expected `{}`, found `{}`",
+                        self.format_type(expected_ty),
+                        self.format_type(&arg.ty)
+                    ),
+                ));
+                return None;
+            }
+            coerced.push(arg);
+        }
+        Some(Expr {
+            kind: ExprKind::WitnessCall {
+                witness: wid,
+                args: coerced,
+            },
+            ty: ret_type,
+            span: call_span,
+        })
+    }
+
     fn eval_higher_order_call(
         &mut self,
         fn_node: NodeIndex,
@@ -6596,6 +6837,132 @@ impl<'a> Analyzer<'a> {
         scope: &HashMap<String, ValueBinding>,
     ) -> Option<Expr> {
         match self.units.ast().node_tag(fn_node) {
+            NodeTag::TypeGeneric => {
+                let tok = self.units.ast().node_main_token(fn_node);
+                let raw_name = self.text(tok).to_owned();
+                let tok_span = self.units.ast().token_span(tok);
+                let data = self.units.ast().node_data(fn_node);
+                let targ_nodes: Vec<_> = self.units.ast().extra_nodes(data.lhs, data.rhs).collect();
+
+                let (lookup_name, std_canon) = if !self.has_user_callable(&raw_name)
+                    && self.is_deprecated_stdlib_alias(&raw_name)
+                {
+                    let (canon, prefixed_new) =
+                        self.resolve_fixup_stdlib_alias(&raw_name, tok_span)?;
+                    (prefixed_new, Some(canon))
+                } else {
+                    (raw_name.clone(), None)
+                };
+
+                let circuit_gids: Vec<usize> = if let Some(ref canon) = std_canon {
+                    self.scope
+                        .generic_circuits
+                        .get(&lookup_name)
+                        .cloned()
+                        .or_else(|| {
+                            self.stdlib_exports
+                                .as_ref()
+                                .and_then(|s| s.generic_circuits.get(canon))
+                                .cloned()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    self.scope
+                        .generic_circuits
+                        .get(&lookup_name)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let witness_gids: Vec<usize> = if std_canon.is_none() {
+                    self.scope
+                        .generic_witnesses
+                        .get(&lookup_name)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+
+                let matching_c: Vec<usize> = circuit_gids
+                    .iter()
+                    .copied()
+                    .filter(|&gid| {
+                        self.matches_generic_params(
+                            &self.generic_circuits[gid].gparams,
+                            &targ_nodes,
+                        )
+                    })
+                    .collect();
+                let matching_w: Vec<usize> = witness_gids
+                    .iter()
+                    .copied()
+                    .filter(|&gid| {
+                        self.matches_generic_params(
+                            &self.generic_witnesses[gid].gparams,
+                            &targ_nodes,
+                        )
+                    })
+                    .collect();
+
+                if !matching_c.is_empty() || (!circuit_gids.is_empty() && matching_w.is_empty()) {
+                    let chosen = if matching_c.is_empty() {
+                        &circuit_gids[..1]
+                    } else {
+                        &matching_c
+                    };
+                    let mut cids = Vec::with_capacity(chosen.len());
+                    for &gid in chosen {
+                        if let Some(cid) =
+                            self.instantiate_generic_circuit(gid, &targ_nodes, call_span)
+                        {
+                            cids.push(cid);
+                        }
+                    }
+                    if cids.is_empty() {
+                        return None;
+                    }
+                    let cid = cids
+                        .iter()
+                        .copied()
+                        .find(|&c| self.circuit_sigs[c.0 as usize].params.len() == arg_exprs.len())
+                        .unwrap_or(cids[0]);
+                    return self.apply_circuit_call_exprs(cid, &lookup_name, arg_exprs, call_span);
+                }
+
+                if !matching_w.is_empty() || !witness_gids.is_empty() {
+                    let chosen = if matching_w.is_empty() {
+                        &witness_gids[..1]
+                    } else {
+                        &matching_w
+                    };
+                    let mut wids = Vec::with_capacity(chosen.len());
+                    for &gid in chosen {
+                        if let Some(wid) =
+                            self.instantiate_generic_witness(gid, &targ_nodes, call_span)
+                        {
+                            wids.push(wid);
+                        }
+                    }
+                    if wids.is_empty() {
+                        return None;
+                    }
+                    let wid = wids
+                        .iter()
+                        .copied()
+                        .find(|&w| self.witnesses[w.0 as usize].params.len() == arg_exprs.len())
+                        .unwrap_or(wids[0]);
+                    return self.apply_witness_call_exprs(wid, &lookup_name, arg_exprs, call_span);
+                }
+
+                self.diagnostics.push(CompactDiagnostic::error(
+                    self.units.file(),
+                    tok_span,
+                    format!(
+                        "unknown generic circuit or witness `{raw_name}` passed to higher-order builtin"
+                    ),
+                ));
+                None
+            }
             NodeTag::IdentExpr => {
                 let tok = self.units.ast().node_main_token(fn_node);
                 let raw_name = self.text(tok).to_owned();
@@ -6635,6 +7002,11 @@ impl<'a> Analyzer<'a> {
                     }
                 }
                 if cids.is_empty() {
+                    if alias_canon.is_none()
+                        && let Some(&wid) = self.scope.witnesses.get(&name)
+                    {
+                        return self.apply_witness_call_exprs(wid, &name, arg_exprs, call_span);
+                    }
                     self.diagnostics.push(CompactDiagnostic::error(
                         self.units.file(),
                         tok_span,
@@ -6647,48 +7019,7 @@ impl<'a> Analyzer<'a> {
                     .copied()
                     .find(|&c| self.circuit_sigs[c.0 as usize].params.len() == arg_exprs.len())
                     .unwrap_or(cids[0]);
-                let expected_params: Vec<Type> = self.circuit_sigs[cid.0 as usize]
-                    .params
-                    .iter()
-                    .map(|p| p.ty.clone())
-                    .collect();
-                let ret_type = self.circuit_sigs[cid.0 as usize].ret_type.clone();
-                if arg_exprs.len() != expected_params.len() {
-                    self.diagnostics.push(CompactDiagnostic::error(
-                        self.units.file(),
-                        call_span,
-                        format!(
-                            "circuit `{name}` expects {} argument(s), found {}",
-                            expected_params.len(),
-                            arg_exprs.len()
-                        ),
-                    ));
-                    return None;
-                }
-                let mut coerced = Vec::with_capacity(arg_exprs.len());
-                for (mut arg, expected_ty) in arg_exprs.into_iter().zip(&expected_params) {
-                    if !self.coerce_or_check(&mut arg, expected_ty) {
-                        self.diagnostics.push(CompactDiagnostic::error(
-                            self.units.file(),
-                            arg.span,
-                            format!(
-                                "argument type mismatch calling `{name}`: expected `{}`, found `{}`",
-                                self.format_type(expected_ty),
-                                self.format_type(&arg.ty)
-                            ),
-                        ));
-                        return None;
-                    }
-                    coerced.push(arg);
-                }
-                Some(Expr {
-                    kind: ExprKind::CircuitCall {
-                        circuit: cid,
-                        args: coerced,
-                    },
-                    ty: ret_type,
-                    span: call_span,
-                })
+                self.apply_circuit_call_exprs(cid, &name, arg_exprs, call_span)
             }
             NodeTag::ArrowExpr => {
                 let arrow = self.units.ast().arrow_expr(fn_node);
@@ -8421,6 +8752,18 @@ impl<'a> Analyzer<'a> {
                         }
                         arg.ty = Type::Uint(16);
                     }
+                    if !self.coerce_or_check(&mut arg, &expected_arg_ty) {
+                        self.diagnostics.push(CompactDiagnostic::error(
+                            self.units.file(),
+                            arg.span,
+                            format!(
+                                "`Counter.{method_name}` expects `{}`, found `{}`",
+                                self.format_type(&expected_arg_ty),
+                                self.format_type(&arg.ty)
+                            ),
+                        ));
+                        return None;
+                    }
                     args.push(arg);
                 }
                 make_call(op, args, ret_ty, target_adt)
@@ -9382,6 +9725,7 @@ impl<'a> Analyzer<'a> {
         // 1. Check each module (recursively for nested modules) for duplicate ledger fields and include cycles.
         fn check_module_body(analyzer: &mut Analyzer<'_>, unit: UnitId, decls: &[NodeIndex]) {
             let mut seen_ledgers: HashSet<String> = HashSet::new();
+            let mut seen_modules: HashSet<String> = HashSet::new();
             let mut nested_mods: Vec<(UnitId, Vec<NodeIndex>)> = Vec::new();
             let mut include_specs: Vec<(String, Span)> = Vec::new();
 
@@ -9402,12 +9746,38 @@ impl<'a> Analyzer<'a> {
                     }
                     NodeTag::ModuleDecl => {
                         let md = analyzer.units.ast().module_decl(d);
+                        let name = analyzer.text(md.name_token).to_owned();
+                        let span = analyzer.units.ast().token_span(md.name_token);
+                        let _ = analyzer.read_generic_params(md.gparams_start, md.gparams_end);
+                        if !seen_modules.insert(name.clone()) {
+                            analyzer.diagnostics.push(CompactDiagnostic::error(
+                                analyzer.units.file(),
+                                span,
+                                format!("duplicate module `{name}`"),
+                            ));
+                        }
                         let body: Vec<_> = analyzer
                             .units
                             .ast()
                             .extra_nodes(md.decls_start, md.decls_end)
                             .collect();
                         nested_mods.push((unit, body));
+                    }
+                    NodeTag::StructDecl => {
+                        let sd = analyzer.units.ast().struct_decl(d);
+                        let _ = analyzer.read_generic_params(sd.gparams_start, sd.gparams_end);
+                    }
+                    NodeTag::TypeDecl => {
+                        let td = analyzer.units.ast().type_decl(d);
+                        let _ = analyzer.read_generic_params(td.gparams_start, td.gparams_end);
+                    }
+                    NodeTag::CircuitDecl => {
+                        let cd = analyzer.units.ast().circuit_decl(d);
+                        let _ = analyzer.read_generic_params(cd.gparams_start, cd.gparams_end);
+                    }
+                    NodeTag::WitnessDecl => {
+                        let wd = analyzer.units.ast().witness_decl(d);
+                        let _ = analyzer.read_generic_params(wd.gparams_start, wd.gparams_end);
                     }
                     NodeTag::IncludeDecl => {
                         let inc = analyzer.units.ast().include_decl(d);
@@ -9561,6 +9931,71 @@ fn mangle_name(prefix: Option<&str>, name: &str) -> String {
     match prefix {
         Some(p) => format!("{p}{name}"),
         None => name.to_owned(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum UintOperandMax {
+    Exact(u128),
+    Bits(u32),
+}
+
+fn uint_bit_width(v: u128) -> u32 {
+    128 - v.leading_zeros()
+}
+
+fn uint_add_result_bits(a: UintOperandMax, b: UintOperandMax) -> u32 {
+    match (a, b) {
+        (UintOperandMax::Exact(x), UintOperandMax::Exact(y)) => match x.checked_add(y) {
+            Some(s) => uint_bit_width(s),
+            None => 129,
+        },
+        (UintOperandMax::Exact(0), UintOperandMax::Bits(k))
+        | (UintOperandMax::Bits(k), UintOperandMax::Exact(0))
+        | (UintOperandMax::Bits(0), UintOperandMax::Bits(k))
+        | (UintOperandMax::Bits(k), UintOperandMax::Bits(0)) => k,
+        (UintOperandMax::Exact(v), UintOperandMax::Bits(k))
+        | (UintOperandMax::Bits(k), UintOperandMax::Exact(v)) => {
+            if k < 128 {
+                let kmax = (1u128 << k) - 1;
+                match kmax.checked_add(v) {
+                    Some(s) => uint_bit_width(s),
+                    None => 129,
+                }
+            } else {
+                k + 1
+            }
+        }
+        (UintOperandMax::Bits(a), UintOperandMax::Bits(b)) => a.max(b) + 1,
+    }
+}
+
+fn uint_mul_result_bits(a: UintOperandMax, b: UintOperandMax) -> u32 {
+    match (a, b) {
+        (UintOperandMax::Exact(0), _)
+        | (_, UintOperandMax::Exact(0))
+        | (UintOperandMax::Bits(0), _)
+        | (_, UintOperandMax::Bits(0)) => 0,
+        (UintOperandMax::Exact(1), UintOperandMax::Bits(k))
+        | (UintOperandMax::Bits(k), UintOperandMax::Exact(1))
+        | (UintOperandMax::Bits(1), UintOperandMax::Bits(k))
+        | (UintOperandMax::Bits(k), UintOperandMax::Bits(1)) => k,
+        (UintOperandMax::Exact(x), UintOperandMax::Exact(y)) => match x.checked_mul(y) {
+            Some(p) => uint_bit_width(p),
+            None => uint_bit_width(x) + uint_bit_width(y),
+        },
+        (UintOperandMax::Exact(v), UintOperandMax::Bits(k))
+        | (UintOperandMax::Bits(k), UintOperandMax::Exact(v)) => {
+            if k <= 64 && v <= u64::MAX as u128 {
+                let kmax = (1u128 << k) - 1;
+                uint_bit_width(kmax * v)
+            } else if v.is_power_of_two() {
+                k + v.trailing_zeros()
+            } else {
+                k + uint_bit_width(v)
+            }
+        }
+        (UintOperandMax::Bits(a), UintOperandMax::Bits(b)) => a + b,
     }
 }
 
@@ -11072,8 +11507,8 @@ mod tests {
               const hex: Uint<8> = 0x10;
               const bin: Uint<8> = 0b0101;
               const oct: Uint<8> = 0o12;
-              const cast_prec: Uint<16> = hex + bin as Uint<16>;
-              const p = Point { hex, cast_prec + oct };
+              const cast_prec: Uint<17> = hex + bin as Uint<16>;
+              const p = Point { hex, (cast_prec + oct) as Uint<17> };
               const msg: Bytes<5> = "a\nb\x21\0";
               const spread_v: Vector<4, Uint<8>> = [...b];
               const doubled = map((x: Uint<8>) => x + 1, b);
@@ -11081,7 +11516,7 @@ mod tests {
               for (const byte of b) {
                 assert(byte >= 0, "ok");
               }
-              const current: Uint<64> = c;
+              const current: Uint<64> = c.read();
               assert(current >= 0 && total == total && spread_v[0] >= 0 && doubled[0] >= 0 && msg[0] >= 0, "ok");
               tree.insertHash(disclose(h));
               tree.resetHistory();
@@ -11545,6 +11980,232 @@ mod tests {
             assert!(
                 checked.diagnostics.has_errors(),
                 "case `{label}` unexpectedly succeeded without errors"
+            );
+        }
+    }
+
+    #[test]
+    fn uint_range_exclusive_bounds_and_widening_arithmetic() {
+        // Uint<0..256> is 8-bit (`0..=255`); Uint<8> + Uint<8> widens to Uint<9>;
+        // Uint<8> * Uint<8> widens to Uint<16>; Uint<8> - Uint<16> stays Uint<8>;
+        // Uint<0..10> * Uint<0..10> fits in Uint<0..100>; Uint<0> holds only 0.
+        let valid_src = r#"
+            export circuit ok(a: Uint<0..256>, b: Uint<8>, big: Uint<16>): [Uint<8>, Uint<9>, Uint<16>, Uint<8>, Uint<0..100>, Uint<0>] {
+              const as_u8: Uint<8> = a;
+              const sum: Uint<9> = a + b;
+              const prod: Uint<16> = a * b;
+              const diff: Uint<8> = a - big;
+              const r1: Uint<0..10> = 3;
+              const r2: Uint<0..10> = 5;
+              const rprod: Uint<0..100> = r1 * r2;
+              const zero: Uint<0> = 0;
+              return [as_u8, sum, prod, diff, rprod, zero];
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("valid.compact", valid_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "unexpected errors: {:?}",
+            checked.diagnostics
+        );
+
+        let invalid_cases: &[(&str, &str)] = &[
+            (
+                "Uint<8> + Uint<8> does not fit in Uint<8>",
+                "export circuit bad(a: Uint<8>, b: Uint<8>): Uint<8> { return a + b; }",
+            ),
+            (
+                "Uint<8> * Uint<8> does not fit in Uint<8>",
+                "export circuit bad(a: Uint<8>, b: Uint<8>): Uint<8> { return a * b; }",
+            ),
+            (
+                "Uint<248> + Uint<1> exceeds 248 bits",
+                "export circuit bad(a: Uint<248>, b: Uint<1>): Uint<248> { return a + b; }",
+            ),
+            (
+                "Uint<0..257> is 9-bit and does not fit in Uint<8>",
+                "export circuit bad(a: Uint<0..257>): Uint<8> { return a; }",
+            ),
+            (
+                "1 does not fit in Uint<0>",
+                "export circuit bad(): Uint<0> { return 1; }",
+            ),
+            (
+                "Uint<0..0> empty range is rejected",
+                "export circuit bad(a: Uint<0..0>): Field { return a as Field; }",
+            ),
+            (
+                "Uint<0..N> with generic N=0 is rejected",
+                "module M<#N> { export circuit f(a: Uint<0..N>): Field { return a as Field; } } import M<0>;",
+            ),
+        ];
+
+        for (label, src) in invalid_cases {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file("invalid.compact", *src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "case `{label}` parse error: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                checked.diagnostics.has_errors(),
+                "case `{label}` unexpectedly succeeded"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_undisclosed_witness_control_flow_on_return() {
+        let leak_src = r#"
+            witness secret(): Boolean;
+            export circuit leak(): Field {
+              if (secret()) {
+                return 1;
+              } else {
+                return 2;
+              }
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("leak.compact", leak_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            checked
+                .diagnostics
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("disclose")),
+            "expected WPP error for witness-guarded return, got: {:?}",
+            checked.diagnostics
+        );
+
+        let ok_src = r#"
+            witness secret(): Boolean;
+            export circuit disclosed(): Field {
+              if (disclose(secret())) {
+                return 1;
+              } else {
+                return 2;
+              }
+            }
+            export circuit from_param(b: Boolean): Field {
+              if (b) {
+                return 1;
+              } else {
+                return 2;
+              }
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("ok.compact", ok_src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "unexpected errors: {:?}",
+            checked.diagnostics
+        );
+    }
+
+    #[test]
+    fn generic_circuit_ref_in_map_and_fold_typechecks() {
+        let src = r#"
+            circuit id<T>(x: T): T { return x; }
+            circuit pick_second<T>(a: T, b: T): T { return b; }
+            export circuit run(v: Vector<3, Field>): [Vector<3, Field>, Field] {
+              const mapped = map(id<Field>, v);
+              const last = fold(pick_second<Field>, 0 as Field, v);
+              return [mapped, last];
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("test.compact", src);
+        let file = sm.get(id);
+        let parsed = parse(file);
+        assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+        let checked = check(file, &parsed.ast);
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "unexpected errors: {:?}",
+            checked.diagnostics
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_modules_generic_params_and_adt_or_struct_errors() {
+        let invalid_cases: &[(&str, &str)] = &[
+            ("duplicate top-level module", "module M {} module M {}"),
+            (
+                "duplicate nested module",
+                "module Outer { module M {} module M {} }",
+            ),
+            (
+                "duplicate struct generic params (uninstantiated)",
+                "struct S<T, T> { a: T; }",
+            ),
+            (
+                "duplicate struct generic params (instantiated)",
+                "struct S<T, T> { a: T; } export circuit f(s: S<Field, Field>): Field { return s.a; }",
+            ),
+            (
+                "duplicate circuit generic params",
+                "circuit f<T, T>(x: T): T { return x; }",
+            ),
+            (
+                "duplicate witness generic params",
+                "witness w<T, T>(x: T): T;",
+            ),
+            ("duplicate module generic params", "module M<A, A> {}"),
+            (
+                "Counter.increment(true)",
+                "import CompactStandardLibrary; ledger c: Counter; export circuit f(): [] { c.increment(true); }",
+            ),
+            (
+                "Counter.decrement(true)",
+                "import CompactStandardLibrary; ledger c: Counter; export circuit f(): [] { c.decrement(true); }",
+            ),
+            (
+                "Counter.lessThan(true)",
+                "import CompactStandardLibrary; ledger c: Counter; export circuit f(): Boolean { return c.lessThan(true); }",
+            ),
+            (
+                "struct spread with duplicate explicit field",
+                "struct S { a: Field; b: Field; } export circuit f(base: S): S { return S { ...base, a: 1, a: 2 }; }",
+            ),
+            (
+                "struct literal with duplicate explicit field",
+                "struct S { a: Field; b: Field; } export circuit f(): S { return S { a: 1, a: 2, b: 3 }; }",
+            ),
+        ];
+
+        for (label, src) in invalid_cases {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file("invalid.compact", *src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "case `{label}` parse error: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                checked.diagnostics.has_errors(),
+                "case `{label}` unexpectedly succeeded"
             );
         }
     }

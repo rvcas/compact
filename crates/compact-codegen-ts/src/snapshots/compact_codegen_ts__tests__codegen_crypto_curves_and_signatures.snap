@@ -1913,6 +1913,7 @@ export class Contract<
 				const __w105 = __w104 === 1n ? 1n : 0n;
 				const __w106 = __w105 !== 0n ? 128n : 0n;
 				const __w107 = (__w18 + __w106) % __mod;
+				__compactRuntime.assert(__w107 < 1n << 8n, "integer out of range");
 				const __w108 = __w77 * 256n % __mod;
 				const __w109 = (__w108 + __w78) % __mod;
 				const __w110 = __w109 * 256n % __mod;
@@ -2062,6 +2063,7 @@ export class Contract<
 				const __w254 = __w253 === 1n ? 1n : 0n;
 				const __w255 = __w254 !== 0n ? 128n : 0n;
 				const __w256 = (__w170 + __w255) % __mod;
+				__compactRuntime.assert(__w256 < 1n << 8n, "integer out of range");
 				const __w257 = __w229 * 256n % __mod;
 				const __w258 = (__w257 + __w230) % __mod;
 				const __w259 = __w258 * 256n % __mod;
@@ -4609,6 +4611,7 @@ export class Contract {
 				const __w105 = __w104 === 1n ? 1n : 0n;
 				const __w106 = __w105 !== 0n ? 128n : 0n;
 				const __w107 = (__w18 + __w106) % __mod;
+				__compactRuntime.assert(__w107 < 1n << 8n, "integer out of range");
 				const __w108 = __w77 * 256n % __mod;
 				const __w109 = (__w108 + __w78) % __mod;
 				const __w110 = __w109 * 256n % __mod;
@@ -4758,6 +4761,7 @@ export class Contract {
 				const __w254 = __w253 === 1n ? 1n : 0n;
 				const __w255 = __w254 !== 0n ? 128n : 0n;
 				const __w256 = (__w170 + __w255) % __mod;
+				__compactRuntime.assert(__w256 < 1n << 8n, "integer out of range");
 				const __w257 = __w229 * 256n % __mod;
 				const __w258 = (__w257 + __w230) % __mod;
 				const __w259 = __w258 * 256n % __mod;

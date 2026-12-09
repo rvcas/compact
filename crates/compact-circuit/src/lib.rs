@@ -484,6 +484,7 @@ fn wire_constraints(program: &Program, ty: &Type) -> Vec<WireConstraint> {
             vec![WireConstraint::None]
         }
         Type::Boolean => vec![WireConstraint::Boolean],
+        Type::Uint(0) => vec![WireConstraint::Zero],
         Type::Uint(bits) => vec![WireConstraint::Bits(*bits)],
         Type::Enum(id) => {
             let count = program.enum_decl(*id).variants.len() as u128;
@@ -1429,10 +1430,17 @@ impl<'a> CircuitLowerer<'a> {
                 output: out,
             });
         }
-        self.instructions.push(CircuitInstr::ConstrainBits {
-            val: CircuitVal::Var(out),
-            bits,
-        });
+        if bits == 0 {
+            self.instructions.push(CircuitInstr::ConstrainEq {
+                a: CircuitVal::Var(out),
+                b: CircuitVal::Imm(0),
+            });
+        } else {
+            self.instructions.push(CircuitInstr::ConstrainBits {
+                val: CircuitVal::Var(out),
+                bits,
+            });
+        }
         out
     }
 
@@ -2320,14 +2328,32 @@ impl<'a> CircuitLowerer<'a> {
                             (out, Vec::new())
                         }
                     }
-                    (Type::Bytes(n), Type::Uint(bits)) => {
+                    (Type::Bytes(n), Type::Field) => {
                         let wires = self.lower_expr(inner, scope, guard);
                         let val = if *n == 0 {
                             CircuitVal::Imm(0)
                         } else {
                             wires.into_iter().last().unwrap_or(CircuitVal::Imm(0))
                         };
-                        let out = self.emit_guarded_constrain_bits(guard, val, *bits, hint);
+                        (vec![val], Vec::new())
+                    }
+                    (Type::Bytes(n), Type::Uint(bits)) => {
+                        let wires = self.lower_expr(inner, scope, guard);
+                        if *n == 0 {
+                            (vec![CircuitVal::Imm(0)], Vec::new())
+                        } else {
+                            let val = wires.into_iter().last().unwrap_or(CircuitVal::Imm(0));
+                            let out = self.emit_guarded_constrain_bits(guard, val, *bits, hint);
+                            (vec![CircuitVal::Var(out)], Vec::new())
+                        }
+                    }
+                    (Type::Uint(src_bits), Type::Uint(dst_bits)) if dst_bits < src_bits => {
+                        let val = self
+                            .lower_expr(inner, scope, guard)
+                            .into_iter()
+                            .next()
+                            .unwrap_or(CircuitVal::Imm(0));
+                        let out = self.emit_guarded_constrain_bits(guard, val, *dst_bits, hint);
                         (vec![CircuitVal::Var(out)], Vec::new())
                     }
                     (
@@ -2561,18 +2587,68 @@ impl<'a> CircuitLowerer<'a> {
                         vec![CircuitVal::Var(out)]
                     }
                     BinaryOp::Sub => {
+                        let is_uint_sub =
+                            matches!(self.program.underlying_type(&lhs.ty), Type::Uint(_))
+                                && matches!(self.program.underlying_type(&rhs.ty), Type::Uint(_));
+                        if is_uint_sub {
+                            let max_bits = match (
+                                self.program.underlying_type(&lhs.ty),
+                                self.program.underlying_type(&rhs.ty),
+                            ) {
+                                (Type::Uint(a), Type::Uint(b)) => (*a).max(*b),
+                                _ => 248,
+                            };
+                            let bits = (2 * max_bits.div_ceil(2)).max(2);
+                            let lt = self.fresh_var("t");
+                            self.instructions.push(CircuitInstr::LessThan {
+                                a: lvals[0].clone(),
+                                b: rvals[0].clone(),
+                                bits,
+                                output: lt,
+                            });
+                            let ge = self.emit_not(&CircuitVal::Var(lt));
+                            if guard.is_const_true() {
+                                self.instructions.push(CircuitInstr::Assert {
+                                    cond: ge,
+                                    message: "result of subtraction would be negative".to_owned(),
+                                });
+                            } else {
+                                let guarded = self.fresh_var("t");
+                                self.instructions.push(CircuitInstr::CondSelect {
+                                    bit: guard.clone(),
+                                    a: ge,
+                                    b: CircuitVal::TRUE,
+                                    output: guarded,
+                                });
+                                self.instructions.push(CircuitInstr::Assert {
+                                    cond: CircuitVal::Var(guarded),
+                                    message: "result of subtraction would be negative".to_owned(),
+                                });
+                            }
+                        }
                         let neg = self.fresh_var("t");
                         self.instructions.push(CircuitInstr::Neg {
                             a: rvals[0].clone(),
                             output: neg,
                         });
-                        let out = self.fresh_var("t");
+                        let raw_out = self.fresh_var("t");
                         self.instructions.push(CircuitInstr::Add {
                             a: lvals[0].clone(),
                             b: CircuitVal::Var(neg),
-                            output: out,
+                            output: raw_out,
                         });
-                        vec![CircuitVal::Var(out)]
+                        if is_uint_sub && !guard.is_const_true() {
+                            let safe_out = self.fresh_var("t");
+                            self.instructions.push(CircuitInstr::CondSelect {
+                                bit: guard.clone(),
+                                a: CircuitVal::Var(raw_out),
+                                b: CircuitVal::Imm(0),
+                                output: safe_out,
+                            });
+                            vec![CircuitVal::Var(safe_out)]
+                        } else {
+                            vec![CircuitVal::Var(raw_out)]
+                        }
                     }
                     BinaryOp::Mul => {
                         let out = self.fresh_var("t");
@@ -5006,6 +5082,7 @@ fn cast_needs_guard(program: &Program, src_ty: &Type, dst_ty: &Type) -> bool {
     match (src_u, dst_u) {
         (Type::Field, Type::Uint(_)) => true,
         (Type::Field, Type::Bytes(n)) => *n > 0 && *n <= FIELD_BYTES,
+        (Type::Uint(src_bits), Type::Uint(dst_bits)) => *dst_bits < *src_bits,
         (Type::Uint(src_bits), Type::Bytes(n)) => *n > 0 && *n <= FIELD_BYTES && *src_bits > *n * 8,
         (Type::Bytes(n), Type::Uint(bits)) => *n * 8 > *bits,
         (Type::CurveField(CurveFieldKind::JubjubScalar), Type::Uint(_)) => true,
@@ -5095,8 +5172,12 @@ fn expr_has_effects(expr: &Expr, program: &Program) -> bool {
         ExprKind::Index { base, index } => {
             expr_has_effects(base, program) || expr_has_effects(index, program)
         }
-        ExprKind::Binary { lhs, rhs, .. } => {
-            expr_has_effects(lhs, program) || expr_has_effects(rhs, program)
+        ExprKind::Binary { op, lhs, rhs } => {
+            (*op == BinaryOp::Sub
+                && matches!(program.underlying_type(&lhs.ty), Type::Uint(_))
+                && matches!(program.underlying_type(&rhs.ty), Type::Uint(_)))
+                || expr_has_effects(lhs, program)
+                || expr_has_effects(rhs, program)
         }
         ExprKind::Ternary {
             cond,

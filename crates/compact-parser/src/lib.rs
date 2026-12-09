@@ -65,4 +65,69 @@ mod tests {
             parse_and_dump
         );
     }
+
+    #[test]
+    fn rejects_leading_zero_decimal_literals() {
+        for bad in [
+            "export circuit f(): Field { return 01; }",
+            "export circuit f(): Field { return 00; }",
+            "export circuit f(): Field { return 0123; }",
+        ] {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file("test.compact", bad);
+            let parsed = parse(sm.get(id));
+            assert!(
+                parsed
+                    .diagnostics
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.contains("leading 0")),
+                "expected leading-zero error for `{bad}`, got: {:?}",
+                parsed.diagnostics
+            );
+        }
+
+        let valid = r#"
+            pragma language_version >= 0.16.0;
+            export circuit f(): Field {
+              const a = 0;
+              const b = 0x01;
+              const c = 0b01;
+              const d = 0o07;
+              for (const i of 0..3) {
+                assert(i >= 0, "ok");
+              }
+              return (a + b + c + d) as Field;
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("valid.compact", valid);
+        let parsed = parse(sm.get(id));
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "valid literals failed: {:?}",
+            parsed.diagnostics
+        );
+    }
+
+    #[test]
+    fn parses_generic_circuit_ref_in_map_and_fold() {
+        let src = r#"
+            circuit id<T>(x: T): T { return x; }
+            circuit combine<T>(acc: T, x: T): T { return x; }
+            export circuit f(v: Vector<2, Field>): [Vector<2, Field>, Field] {
+              const m = map(id<Field>, v);
+              const r = fold(combine<Field>, 0 as Field, v);
+              return [m, r];
+            }
+        "#;
+        let mut sm = SourceMap::new();
+        let id = sm.add_file("test.compact", src);
+        let parsed = parse(sm.get(id));
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "failed to parse generic ref in map/fold: {:?}",
+            parsed.diagnostics
+        );
+    }
 }

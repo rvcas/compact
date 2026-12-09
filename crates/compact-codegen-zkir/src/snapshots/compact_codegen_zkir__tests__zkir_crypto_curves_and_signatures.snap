@@ -1,5 +1,6 @@
 ---
 source: crates/compact-codegen-zkir/src/lib.rs
+assertion_line: 923
 ---
 pragma language_version >= 0.28;
 
@@ -558,6 +559,7 @@ export circuit foreign_field_and_hashes(
     {"op":"test_eq","a":"%t.104","b":"0x01","output":"%t.105"},
     {"op":"cond_select","bit":"%t.105","a":"0x80","b":"0x00","output":"%t.106"},
     {"op":"add","a":"%t.18","b":"%t.106","output":"%t.107"},
+    {"op":"constrain_bits","val":"%t.107","bits":8},
     {"op":"mul","a":"%quo.77","b":"0x0001","output":"%t.108"},
     {"op":"add","a":"%t.108","b":"%byte.78","output":"%t.109"},
     {"op":"mul","a":"%t.109","b":"0x0001","output":"%t.110"},
@@ -675,6 +677,7 @@ export circuit foreign_field_and_hashes(
     {"op":"test_eq","a":"%t.253","b":"0x01","output":"%t.254"},
     {"op":"cond_select","bit":"%t.254","a":"0x80","b":"0x00","output":"%t.255"},
     {"op":"add","a":"%t.170","b":"%t.255","output":"%t.256"},
+    {"op":"constrain_bits","val":"%t.256","bits":8},
     {"op":"mul","a":"%quo.229","b":"0x0001","output":"%t.257"},
     {"op":"add","a":"%t.257","b":"%byte.230","output":"%t.258"},
     {"op":"mul","a":"%t.258","b":"0x0001","output":"%t.259"},

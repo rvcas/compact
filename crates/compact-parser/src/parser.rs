@@ -1205,55 +1205,68 @@ impl<'a> Parser<'a> {
                     );
                 }
                 TokenTag::LAngle => {
-                    // Speculatively parse generic call `<type_args>(args)` or generic struct literal `<type_args>{ fields }`.
+                    // Speculatively parse generic call `<type_args>(args)`, generic struct
+                    // literal `<type_args>{ fields }`, or generic function reference `<type_args>`
+                    // (e.g. `map(id<Field>, v)`).
                     let saved_cursor = self.cursor;
                     let saved_diags = self.diagnostics.diagnostics.len();
                     let saved_extra = self.ast.extra_data.len();
-                    if let Some(targs) = self.parse_type_args()
-                        && self.peek() == TokenTag::LParen
+                    let parsed_targs = self.parse_type_args();
+                    if let Some(targs) = parsed_targs
+                        && self.diagnostics.diagnostics.len() == saved_diags
                     {
-                        let lparen = self.advance();
-                        let mut args = Vec::new();
-                        while self.peek() != TokenTag::RParen && self.peek() != TokenTag::Eof {
-                            let arg = self.parse_expr()?;
-                            args.push(arg.0);
-                            if self.peek() == TokenTag::Comma {
-                                self.advance();
-                            } else {
-                                break;
+                        if self.peek() == TokenTag::LParen {
+                            let lparen = self.advance();
+                            let mut args = Vec::new();
+                            while self.peek() != TokenTag::RParen && self.peek() != TokenTag::Eof {
+                                let arg = self.parse_expr()?;
+                                args.push(arg.0);
+                                if self.peek() == TokenTag::Comma {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
                             }
+                            let rparen = self.expect(TokenTag::RParen)?;
+                            let (targs_start, targs_end) = self.ast.push_extra_slice(&targs);
+                            let (args_start, args_end) = self.ast.push_extra_slice(&args);
+                            let (extra_start, _) = self.ast.push_extra_slice(&[
+                                expr.0,
+                                targs_start,
+                                targs_end,
+                                args_start,
+                                args_end,
+                            ]);
+                            expr = self.ast.push_node(
+                                NodeTag::GenericCallExpr,
+                                lparen,
+                                NodeData::new(extra_start, rparen.0),
+                            );
+                        } else if self.peek() == TokenTag::LBrace
+                            && self.ast.node_tag(expr) == NodeTag::IdentExpr
+                        {
+                            let (targs_start, targs_end) = self.ast.push_extra_slice(&targs);
+                            let type_node = self.ast.push_node(
+                                NodeTag::TypeGeneric,
+                                self.ast.node_main_token(expr),
+                                NodeData::new(targs_start, targs_end),
+                            );
+                            expr = self.parse_struct_lit_body(type_node)?;
+                        } else if matches!(self.peek(), TokenTag::Comma | TokenTag::RParen)
+                            && self.ast.node_tag(expr) == NodeTag::IdentExpr
+                        {
+                            let (targs_start, targs_end) = self.ast.push_extra_slice(&targs);
+                            expr = self.ast.push_node(
+                                NodeTag::TypeGeneric,
+                                self.ast.node_main_token(expr),
+                                NodeData::new(targs_start, targs_end),
+                            );
+                        } else {
+                            self.cursor = saved_cursor;
+                            self.diagnostics.diagnostics.truncate(saved_diags);
+                            self.ast.extra_data.truncate(saved_extra);
+                            break;
                         }
-                        let rparen = self.expect(TokenTag::RParen)?;
-                        let (targs_start, targs_end) = self.ast.push_extra_slice(&targs);
-                        let (args_start, args_end) = self.ast.push_extra_slice(&args);
-                        let (extra_start, _) = self.ast.push_extra_slice(&[
-                            expr.0,
-                            targs_start,
-                            targs_end,
-                            args_start,
-                            args_end,
-                        ]);
-                        expr = self.ast.push_node(
-                            NodeTag::GenericCallExpr,
-                            lparen,
-                            NodeData::new(extra_start, rparen.0),
-                        );
-                    } else if self.diagnostics.diagnostics.len() == saved_diags
-                        && self.peek() == TokenTag::LBrace
-                        && self.ast.node_tag(expr) == NodeTag::IdentExpr
-                    {
-                        // Re-parse type_args? Wait: we already parsed targs if we refactor cleanly below!
-                        self.cursor = saved_cursor;
-                        self.diagnostics.diagnostics.truncate(saved_diags);
-                        self.ast.extra_data.truncate(saved_extra);
-                        let targs = self.parse_type_args()?;
-                        let (targs_start, targs_end) = self.ast.push_extra_slice(&targs);
-                        let type_node = self.ast.push_node(
-                            NodeTag::TypeGeneric,
-                            self.ast.node_main_token(expr),
-                            NodeData::new(targs_start, targs_end),
-                        );
-                        expr = self.parse_struct_lit_body(type_node)?;
                     } else {
                         self.cursor = saved_cursor;
                         self.diagnostics.diagnostics.truncate(saved_diags);

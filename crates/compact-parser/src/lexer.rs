@@ -172,6 +172,22 @@ pub fn lex(file: &SourceFile, diagnostics: &mut DiagnosticBag) -> LexOutput {
                         });
                         continue;
                     }
+                    b'0'..=b'9' => {
+                        pos += 1;
+                        while pos < len && bytes[pos].is_ascii_digit() {
+                            pos += 1;
+                        }
+                        diagnostics.push(CompactDiagnostic::error(
+                            file,
+                            Span::new(start as u32, pos as u32),
+                            "unsupported numeric syntax: leading 0 must be followed by b, B, o, O, x, X",
+                        ));
+                        tokens.push(Token {
+                            tag: TokenTag::Nat,
+                            span: Span::new(start as u32, pos as u32),
+                        });
+                        continue;
+                    }
                     _ => {}
                 }
             }

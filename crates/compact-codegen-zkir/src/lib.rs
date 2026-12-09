@@ -1560,4 +1560,145 @@ export circuit tier_showcase(a: Uint<16>, b: Uint<16>, flag: Boolean): Bytes<32>
             );
         }
     }
+
+    #[test]
+    fn uint_sub_underflow_downcast_and_bytes0_cast_zkir_soundness() {
+        use midnight_transient_crypto::curve::Fr;
+        use midnight_transient_crypto::proofs::{KeyLocation, ProofPreimage};
+        use midnight_zkir::Instruction;
+        use midnight_zkir::ir::Operand;
+        use std::borrow::Cow;
+
+        let compile_and_check = |name: &str, src: &str, inputs: Vec<u64>| {
+            let mut sm = SourceMap::new();
+            let id = sm.add_file(format!("{name}.compact"), src);
+            let file = sm.get(id);
+            let parsed = parse(file);
+            assert!(
+                !parsed.diagnostics.has_errors(),
+                "{name}: {:?}",
+                parsed.diagnostics
+            );
+            let checked = check(file, &parsed.ast);
+            assert!(
+                !checked.diagnostics.has_errors(),
+                "{name}: {:?}",
+                checked.diagnostics
+            );
+            let prog = compact_circuit::lower_to_circuits(&checked.program);
+            assert_eq!(prog.circuits.len(), 1, "{name}");
+            let z = generate_zkir(&prog.circuits[0]).unwrap();
+            let mut ir = z.ir;
+            ir.do_communications_commitment = false;
+            let public_transcript_inputs: Vec<Fr> = ir
+                .instructions
+                .iter()
+                .flat_map(|instr| match instr {
+                    Instruction::Impact { inputs, .. } => inputs
+                        .iter()
+                        .map(|op| match op {
+                            Operand::Immediate(v) => *v,
+                            other => panic!("expected immediate impact operand, got {other:?}"),
+                        })
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            ProofPreimage {
+                inputs: inputs.into_iter().map(Fr::from).collect(),
+                private_transcript: vec![],
+                public_transcript_inputs,
+                public_transcript_outputs: vec![],
+                binding_input: Fr::from(0u64),
+                communications_commitment: None,
+                key_location: KeyLocation(Cow::Borrowed("test")),
+            }
+            .check(&ir)
+        };
+
+        // 1. Uint subtraction underflow traps when a < b, succeeds when a >= b.
+        let sub_src = r#"
+            ledger sink: Field;
+            export circuit sub_u8(a: Uint<8>, b: Uint<8>): Uint<8> {
+              sink = 1;
+              return disclose(a - b);
+            }
+        "#;
+        compile_and_check("sub_ok", sub_src, vec![5, 2]).expect("5 - 2 must succeed");
+        compile_and_check("sub_zero", sub_src, vec![5, 5]).expect("5 - 5 must succeed");
+        let err = compile_and_check("sub_underflow", sub_src, vec![2, 5])
+            .expect_err("2 - 5 on Uint<8> must fail on underflow");
+        assert!(
+            err.to_string().contains("negative") || err.to_string().contains("assert"),
+            "unexpected underflow error: {err}"
+        );
+
+        // Guarded Uint subtraction in an untaken branch must succeed even when a < b.
+        let guarded_sub_src = r#"
+            ledger sink: Field;
+            export circuit sub_if(cond: Boolean, a: Uint<8>, b: Uint<8>): Uint<8> {
+              sink = 1;
+              if (cond) {
+                return disclose(a - b);
+              } else {
+                return 0 as Uint<8>;
+              }
+            }
+        "#;
+        compile_and_check("guarded_sub_untaken", guarded_sub_src, vec![0, 2, 5])
+            .expect("untaken 2 - 5 must succeed");
+        compile_and_check("guarded_sub_taken_ok", guarded_sub_src, vec![1, 5, 2])
+            .expect("taken 5 - 2 must succeed");
+        assert!(
+            compile_and_check("guarded_sub_taken_fail", guarded_sub_src, vec![1, 2, 5]).is_err(),
+            "taken 2 - 5 must fail"
+        );
+
+        // 2. Uint downcast from Uint<16> / widened (Uint<8> + Uint<8>) to Uint<8> enforces constrain_bits(8).
+        let downcast_src = r#"
+            ledger sink: Field;
+            export circuit narrow(x: Uint<16>): Uint<8> {
+              sink = 1;
+              return disclose(x as Uint<8>);
+            }
+        "#;
+        compile_and_check("downcast_ok", downcast_src, vec![200]).expect("200 as Uint<8> ok");
+        let err = compile_and_check("downcast_fail", downcast_src, vec![300])
+            .expect_err("300 as Uint<8> must fail");
+        assert!(
+            err.to_string().contains("Bit bound failed"),
+            "unexpected downcast error: {err}"
+        );
+
+        let add_downcast_src = r#"
+            ledger sink: Field;
+            export circuit add_narrow(a: Uint<8>, b: Uint<8>): Uint<8> {
+              sink = 1;
+              return disclose((a + b) as Uint<8>);
+            }
+        "#;
+        compile_and_check("add_narrow_ok", add_downcast_src, vec![100, 155])
+            .expect("100 + 155 fits in Uint<8>");
+        let err = compile_and_check("add_narrow_fail", add_downcast_src, vec![200, 100])
+            .expect_err("200 + 100 as Uint<8> must fail");
+        assert!(
+            err.to_string().contains("Bit bound failed"),
+            "unexpected add_narrow error: {err}"
+        );
+
+        // 4. Bytes<0> as Field and Bytes<0> as Uint<8> lower to 1 wire (0x00), never panic or produce invalid ZKIR.
+        let bytes0_src = r#"
+            ledger sink: Field;
+            export circuit b0(b: Bytes<0>): [Field, Uint<8>] {
+              sink = 1;
+              const f: Field = b as Field;
+              const u: Uint<8> = b as Uint<8>;
+              assert(f == 0, "b0 field == 0");
+              assert(u == 0, "b0 uint == 0");
+              return [disclose(f), disclose(u)];
+            }
+        "#;
+        compile_and_check("bytes0_cast", bytes0_src, vec![])
+            .expect("Bytes<0> as Field / Uint<8> must pass midnight-zkir");
+    }
 }

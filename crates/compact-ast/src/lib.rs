@@ -2232,6 +2232,67 @@ pub fn nat_literal_bit_width(raw: &str) -> Option<(bool, u32)> {
     Some((false, bits))
 }
 
+/// Compute `(is_zero, bit_width(n - 1))` for an exclusive `Uint<0..n>` upper bound literal.
+///
+/// For `n == 0`, returns `Some((true, 0))` (invalid empty range).
+/// For `n == 1`, `n - 1 == 0`, returns `Some((false, 0))`.
+/// For `n == 256`, `n - 1 == 255`, returns `Some((false, 8))`.
+pub fn nat_literal_exclusive_bit_width(raw: &str) -> Option<(bool, u32)> {
+    if let Some(v) = parse_nat_u128(raw) {
+        if v == 0 {
+            return Some((true, 0));
+        }
+        let max_val = v - 1;
+        return Some((false, 128 - max_val.leading_zeros()));
+    }
+    let (radix, digits) = if let Some(h) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))
+    {
+        (16u32, h)
+    } else if let Some(b) = raw.strip_prefix("0b").or_else(|| raw.strip_prefix("0B")) {
+        (2u32, b)
+    } else if let Some(o) = raw.strip_prefix("0o").or_else(|| raw.strip_prefix("0O")) {
+        (8u32, o)
+    } else {
+        (10u32, raw)
+    };
+    let mut limbs: Vec<u32> = Vec::new();
+    for ch in digits.chars() {
+        let d = ch.to_digit(radix)?;
+        let mut carry = d as u64;
+        for limb in &mut limbs {
+            let prod = (*limb as u64) * (radix as u64) + carry;
+            *limb = prod as u32;
+            carry = prod >> 32;
+        }
+        if carry > 0 {
+            limbs.push(carry as u32);
+        }
+    }
+    while limbs.last() == Some(&0) {
+        limbs.pop();
+    }
+    if limbs.is_empty() {
+        return Some((true, 0));
+    }
+    // Subtract 1 from the little-endian base-2^32 representation.
+    for limb in &mut limbs {
+        if *limb > 0 {
+            *limb -= 1;
+            break;
+        }
+        *limb = u32::MAX;
+    }
+    while limbs.last() == Some(&0) {
+        limbs.pop();
+    }
+    if limbs.is_empty() {
+        return Some((false, 0));
+    }
+    let top = *limbs.last().unwrap();
+    let bits = ((limbs.len() as u32 - 1) * 32) + (32 - top.leading_zeros());
+    Some((false, bits))
+}
+
 /// Unquote and unescape a Compact string literal (`"..."` or `'...'`) into its exact UTF-8 byte sequence.
 pub fn unescape_string_bytes(raw: &str) -> Vec<u8> {
     let inner = if (raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2)
