@@ -10,15 +10,15 @@ Reference of every working `compact` CLI command, flag, environment variable, an
 
 ## Command Summary
 
-| Command | Aliases | Purpose |
-|---|---|---|
-| `compact build <SOURCE> <TARGET>` | `compile`, `c` | Compile a `.compact` contract to ZKIR, keys, `contract.ir.json`, JS/TS bindings, and manifests |
-| `compact check <SOURCE>` | — | Parse, type-check, and validate a contract without writing output files |
-| `compact format <SOURCE> [TARGET]` | `fmt` | Format a `.compact` file (writes to `stdout` when `TARGET` is omitted) |
-| `compact fix <SOURCE> [TARGET]` | `fixup` | Apply language migrations and format a `.compact` file |
-| `compact inspect <CONTRACT>` | — | Inspect ledger schema, constructor, circuits (`k` / key sizes), and witnesses |
-| `compact pure <CONTRACT> <CIRCUIT> [ARGS...]` | — | Execute an exported `pure circuit` locally via `midnight-runtime` |
-| `compact run <CONTRACT> <CIRCUIT> [ARGS...]` | — | Rehearse an exported circuit via `midnight-runtime`, with optional state persistence, ZKIR check, and Halo2 proving |
+| Command                                       | Aliases        | Purpose                                                                                                             |
+| --------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `compact build <SOURCE> <TARGET>`             | `compile`, `c` | Compile a `.compact` contract to ZKIR, keys, `contract.ir.json`, JS/TS bindings, and manifests                      |
+| `compact check <SOURCE>`                      | —              | Parse, type-check, and validate a contract without writing output files                                             |
+| `compact format <SOURCE> [TARGET]`            | `fmt`          | Format a `.compact` file (writes to `stdout` when `TARGET` is omitted)                                              |
+| `compact fix <SOURCE> [TARGET]`               | `fixup`        | Apply language migrations and format a `.compact` file                                                              |
+| `compact inspect <CONTRACT>`                  | —              | Inspect ledger schema, constructor, circuits (`k` / key sizes), and witnesses                                       |
+| `compact pure <CONTRACT> <CIRCUIT> [ARGS...]` | —              | Execute an exported `pure circuit` locally via `midnight-runtime`                                                   |
+| `compact run <CONTRACT> <CIRCUIT> [ARGS...]`  | —              | Rehearse an exported circuit via `midnight-runtime`, with optional state persistence, ZKIR check, and Halo2 proving |
 
 Global options: `-h` / `--help`, `-V` / `--version`.
 
@@ -55,13 +55,13 @@ Compiles a Compact contract into ZKIR circuits, Halo2 proving/verifier keys, the
 compact build [OPTIONS] <SOURCE> <TARGET>
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `--skip-zk` | `false` | Skip Halo2 proving and verifier key generation |
-| `-j`, `--jobs <N>` | auto | Max circuits to keygen concurrently (falls back to `COMPACT_JOBS`; must be `>= 1`) |
-| `--runtime <SPEC>` | `@rvcas/midnight/compact` | Runtime module specifier imported by generated JS/TS |
-| `-O`, `--opt-level <LEVEL>` | `default` | Optimization level: `none` (`0`), `default` (`1`), `O2` (`o2`, `2`), `O3` (`o3`, `3`) |
-| `--ledger-opt` | `false` | Enable Tier C cross-statement ledger optimizations |
+| Flag                        | Default                   | Description                                                                           |
+| --------------------------- | ------------------------- | ------------------------------------------------------------------------------------- |
+| `--skip-zk`                 | `false`                   | Skip Halo2 proving and verifier key generation                                        |
+| `-j`, `--jobs <N>`          | auto                      | Max circuits to keygen concurrently (falls back to `COMPACT_JOBS`; must be `>= 1`)    |
+| `--runtime <SPEC>`          | `@rvcas/midnight/compact` | Runtime module specifier imported by generated JS/TS                                  |
+| `-O`, `--opt-level <LEVEL>` | `default`                 | Optimization level: `none` (`0`), `default` (`1`), `O2` (`o2`, `2`), `O3` (`o3`, `3`) |
+| `--ledger-opt`              | `false`                   | Enable Tier C cross-statement ledger optimizations                                    |
 
 ### Output
 
@@ -146,11 +146,11 @@ Applies Compact language migrations and formats the result. Any migration warnin
 compact fix [OPTIONS] <SOURCE> [TARGET]
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `--line-length <N>` | `100` | Target maximum line length |
-| `--update-uint-ranges` (`--update-Uint-ranges`) | `false` | Increment constant `Uint<0..N>` upper bounds by 1 and warn on generic size bounds |
-| `--compact-path <PATH>` | `$COMPACT_PATH` | Search path list for resolving `include` and external `import` files |
+| Flag                                            | Default         | Description                                                                       |
+| ----------------------------------------------- | --------------- | --------------------------------------------------------------------------------- |
+| `--line-length <N>`                             | `100`           | Target maximum line length                                                        |
+| `--update-uint-ranges` (`--update-Uint-ranges`) | `false`         | Increment constant `Uint<0..N>` upper bounds by 1 and warn on generic size bounds |
+| `--compact-path <PATH>`                         | `$COMPACT_PATH` | Search path list for resolving `include` and external `import` files              |
 
 ---
 
@@ -212,21 +212,21 @@ Rehearses an exported circuit locally in pure Rust via `midnight-runtime` agains
 compact run [OPTIONS] <CONTRACT> <CIRCUIT> [ARGS...]
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `--ctor-arg <VAL>` | — | Constructor argument for fresh state initialization (repeatable, in parameter order) |
-| `-w`, `--witness <NAME=VALUE>` | — | Supply a witness return value (repeatable; accepts exact name or suffix like `secret_key=...`) |
-| `--witness-file <PATH>` | — | JSON file mapping witness names to return values |
-| `--state <PATH>` | — | Load existing serialized contract state instead of running the constructor |
-| `--save-state <PATH>` | — | Save updated contract state after rehearsal succeeds |
-| `--contract-address <HEX32>` | zero | Simulated 32-byte contract address |
-| `--coin-public-key <HEX32>` | zero | Simulated 32-byte coin public key |
-| `--block-time <SECS>` | — | Simulated block timestamp in Unix seconds (for `blockTime*` assertions) |
-| `--check` | `false` | Check the generated `ProofPreimage` against `.bzkir` |
-| `--prove` | `false` | Generate and verify a Halo2 proof locally in-process |
-| `--test-srs` | `false` | Use an ephemeral offline test SRS for `--prove` (no KZG download or prebuilt `keys/` needed) |
-| `-q`, `--quiet` | `false` | Suppress Cargo-style progress lines on `stderr` |
-| `--json` | `false` | Emit machine-readable JSON to `stdout` |
+| Flag                           | Default | Description                                                                                    |
+| ------------------------------ | ------- | ---------------------------------------------------------------------------------------------- |
+| `--ctor-arg <VAL>`             | —       | Constructor argument for fresh state initialization (repeatable, in parameter order)           |
+| `-w`, `--witness <NAME=VALUE>` | —       | Supply a witness return value (repeatable; accepts exact name or suffix like `secret_key=...`) |
+| `--witness-file <PATH>`        | —       | JSON file mapping witness names to return values                                               |
+| `--state <PATH>`               | —       | Load existing serialized contract state instead of running the constructor                     |
+| `--save-state <PATH>`          | —       | Save updated contract state after rehearsal succeeds                                           |
+| `--contract-address <HEX32>`   | zero    | Simulated 32-byte contract address                                                             |
+| `--coin-public-key <HEX32>`    | zero    | Simulated 32-byte coin public key                                                              |
+| `--block-time <SECS>`          | —       | Simulated block timestamp in Unix seconds (for `blockTime*` assertions)                        |
+| `--check`                      | `false` | Check the generated `ProofPreimage` against `.bzkir`                                           |
+| `--prove`                      | `false` | Generate and verify a Halo2 proof locally in-process                                           |
+| `--test-srs`                   | `false` | Use an ephemeral offline test SRS for `--prove` (no KZG download or prebuilt `keys/` needed)   |
+| `-q`, `--quiet`                | `false` | Suppress Cargo-style progress lines on `stderr`                                                |
+| `--json`                       | `false` | Emit machine-readable JSON to `stdout`                                                         |
 
 ### Argument & Witness Value Syntax
 
