@@ -33,16 +33,16 @@ use sha2::{Digest as _, Sha512};
 use sha3::Keccak256;
 
 use crate::RuntimeError;
-use crate::field::{curve_field_modulus, fr_to_fixed_le_bytes};
-use crate::ledger::{decode_popeq_reads, materialize_gather_ops};
-use crate::value::{
-    CompactValue, OpaqueValue, args_to_aligned, repack_wires_to_value, unpack_value_to_wires,
-    value_to_aligned,
+use crate::codec::{
+    args_to_aligned, repack_wires_to_value, unpack_value_to_wires, value_to_aligned,
 };
+use crate::field::{curve_field_modulus, fr_to_fixed_le_bytes};
+use crate::value::{CompactValue, OpaqueValue};
+use crate::vm_ops::{decode_popeq_reads, materialize_gather_ops};
 use crate::wire::{WireVal, eval_val, pack_alignment_atoms};
 use crate::witness::{
-    CalleeWitnessGuard, ContractResolver, CrossContractSession, NoWitnesses, WitnessHost,
-    eval_native_witness,
+    CalleeWitnessGuard, ContractCallRecord, ContractResolver, CrossContractSession, NoWitnesses,
+    WitnessHost, eval_native_witness,
 };
 
 /// Options configuring an impure circuit rehearsal.
@@ -53,45 +53,6 @@ pub struct RehearsalOptions<'a> {
     pub caller: Option<[u8; 32]>,
     pub block_time_secs: Option<u64>,
     pub resolver: Option<&'a dyn ContractResolver>,
-}
-
-/// Recorded cross-contract callee execution (ordered in call-tree pre-order).
-#[derive(Debug, Clone)]
-pub struct ContractCallRecord {
-    pub address: [u8; 32],
-    pub entry_point: String,
-    pub caller: [u8; 32],
-    pub initial_state: MemStateValue,
-    pub final_state: MemStateValue,
-    pub input: AlignedValue,
-    pub output: AlignedValue,
-    pub verified_ops: Vec<VerifyOp>,
-    pub private_transcript_outputs: Vec<AlignedValue>,
-    pub events: Vec<MemLogItem>,
-    pub comm_comm_rand: Fr,
-    pub gas: GasSummary,
-}
-
-impl ContractCallRecord {
-    /// Convert this callee record into a `midnight-core` [`ContractCallInput`] ready for `build_calls_tx`.
-    pub fn to_contract_call_input(
-        &self,
-        verifier_key_bytes: Vec<u8>,
-        key_location: impl Into<String>,
-    ) -> Result<ContractCallInput, RuntimeError> {
-        Ok(ContractCallInput {
-            contract_address: self.address,
-            entry_point: self.entry_point.clone(),
-            contract_state_bytes: serialize_state_value(&self.initial_state)?,
-            verifier_key_bytes,
-            verified_ops: self.verified_ops.clone(),
-            input: self.input.clone(),
-            output: self.output.clone(),
-            private_transcript_outputs: self.private_transcript_outputs.clone(),
-            comm_comm_rand: self.comm_comm_rand,
-            key_location: key_location.into(),
-        })
-    }
 }
 
 /// Complete output of rehearsing an impure Compact circuit off-chain.
