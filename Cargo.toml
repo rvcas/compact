@@ -42,6 +42,7 @@ compact-sema = { path = "crates/compact-sema" }
 compact-span = { path = "crates/compact-span" }
 compact-test-utils = { path = "crates/compact-test-utils" }
 midnight-core = { path = "crates/midnight-core" }
+midnight-runtime = { path = "crates/midnight-runtime" }
 
 # External dependencies
 anyhow = "1.0"

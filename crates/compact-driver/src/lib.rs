@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use compact_artifacts::{render_contract_info, render_contract_ir, render_contract_manifest};
+use compact_artifacts::{
+    build_contract_bundle, render_contract_info, render_contract_ir, render_contract_manifest,
+};
 use compact_ast::Ast;
 use compact_circuit::lower_to_circuits_with_options;
 pub use compact_circuit::{OptLevel, OptOptions};
@@ -181,6 +183,50 @@ pub struct FixupFileOptions {
 pub struct BuildReport {
     pub proof_circuits: Vec<String>,
     pub written_files: Vec<PathBuf>,
+}
+
+/// In-memory compiled Compact contract (`ContractBundle` + optional `.bzkir` blobs).
+#[derive(Debug, Clone)]
+pub struct InMemoryContract {
+    pub bundle: compact_ir::ContractBundle,
+    pub bzkir: BTreeMap<String, Vec<u8>>,
+}
+
+/// Compile a `.compact` source file in memory to a [`compact_ir::ContractBundle`] and `.bzkir`
+/// blobs without touching disk (used by `compact inspect`, `compact pure`, and `compact run`).
+pub fn compile_ir_in_memory(
+    source: &Path,
+    opt: OptOptions,
+) -> Result<InMemoryContract, DriverError> {
+    let text = fs::read_to_string(source).map_err(|err| DriverError::ReadFile {
+        path: source.to_path_buf(),
+        source: err,
+    })?;
+    let mut sm = SourceMap::new();
+    let file_id = sm.add_disk_file(source, text);
+    let file = sm.get(file_id);
+
+    let parsed = parse(file);
+    let ast = parsed.diagnostics.into_result(parsed.ast)?;
+
+    let loader = FsModuleLoader::new();
+    let checked = check_with_loader(file, &ast, &loader);
+    let hir = checked.diagnostics.into_result(checked.program)?;
+
+    let circuit_prog = lower_to_circuits_with_options(&hir, opt);
+    let zkir_outputs = circuit_prog
+        .circuits
+        .par_iter()
+        .map(generate_zkir)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let bundle = build_contract_bundle(&hir, &circuit_prog);
+    let bzkir = zkir_outputs
+        .into_iter()
+        .map(|z| (z.name, z.bzkir))
+        .collect();
+
+    Ok(InMemoryContract { bundle, bzkir })
 }
 
 /// Compile a Compact contract from disk to `options.target`.

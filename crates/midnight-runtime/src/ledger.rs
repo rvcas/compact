@@ -123,6 +123,10 @@ impl<'a> LedgerReader<'a> {
         Self { bundle, state }
     }
 
+    pub fn bundle(&self) -> &'a ContractBundle {
+        self.bundle
+    }
+
     /// Look up a top-level ledger field definition by name.
     pub fn field_def(&self, name: &str) -> Result<&'a LedgerFieldDef, RuntimeError> {
         self.bundle
