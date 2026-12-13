@@ -36,6 +36,7 @@ compact-driver = { path = "crates/compact-driver" }
 compact-fixup = { path = "crates/compact-fixup" }
 compact-fmt = { path = "crates/compact-fmt" }
 compact-hir = { path = "crates/compact-hir" }
+compact-ir = { path = "crates/compact-ir" }
 compact-parser = { path = "crates/compact-parser" }
 compact-sema = { path = "crates/compact-sema" }
 compact-span = { path = "crates/compact-span" }
@@ -65,6 +66,7 @@ midnight-zkir = { git = "https://github.com/midnightntwrk/midnight-zkir.git", ta
 napi = "3"
 napi-build = "2"
 napi-derive = "3"
+num-bigint = "0.4"
 oxc_allocator = "0.158"
 oxc_ast = "0.158"
 oxc_codegen = "0.158"
@@ -79,6 +81,7 @@ rayon = "1.11"
 serde = "1.0"
 serde_json = "1.0"
 sha2 = "0.11"
+sha3 = "0.11"
 soa-rs = "1.0"
 tempfile = "3.27"
 thiserror = "2.0"

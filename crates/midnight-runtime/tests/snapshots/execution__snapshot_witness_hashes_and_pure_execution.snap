@@ -1,0 +1,34 @@
+---
+source: crates/midnight-runtime/tests/execution.rs
+---
+import CompactStandardLibrary;
+
+export ledger commitment: Bytes<32>;
+export ledger keccak_out: Bytes<32>;
+export ledger sha512_out: Bytes<64>;
+export ledger poseidon_out: Field;
+
+witness secret_preimage(): Bytes<32>;
+
+export pure circuit add_fields(a: Field, b: Field): Field {
+  return a + b;
+}
+
+export circuit commit(payload: Bytes<32>): Bytes<32> {
+  const sk = secret_preimage();
+  const cm = disclose(persistentHash<Bytes<32>>(sk));
+  commitment = cm;
+  keccak_out = disclose(keccak256<Bytes<32>>(payload));
+  sha512_out = disclose(sha512<Bytes<32>>(payload));
+  poseidon_out = disclose(transientHash<Vector<2, Field>>([7, 11]));
+  return cm;
+}
+===
+pure add_fields(19, 23) = Field(42)
+commit() = 0x425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c
+private_transcript_len = 1
+ledger:
+commitment: 0x425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c
+keccak_out: 0xb569321de72d0af89c2fb48a484de3fc9343f31600ae1f3e13d633cb48cbf816
+sha512_out: 0x845b920bda4cd49d251d3329144a0cf8bdaaa07502626fa87f08e80faedab11f092539815e61663c7f9c4c9c377346f5d2936875bd760f0ac5c5f4f6e78a6d76
+poseidon_out: Field(7084309283511970302710444910438336325337777993690496814490860914751329845796)

@@ -13,11 +13,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod ir;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use compact_hir::{LedgerAdt, LedgerField, Program, Type};
+pub use ir::{build_contract_bundle, render_contract_ir};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};

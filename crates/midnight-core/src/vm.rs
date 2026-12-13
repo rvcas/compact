@@ -18,11 +18,12 @@
 use midnight_base_crypto::cost_model::RunningCost;
 use midnight_base_crypto::fab::AlignedValue;
 use midnight_base_crypto::hash::HashOutput;
+use midnight_base_crypto::time::Timestamp;
 use midnight_coin_structure::coin::PublicAddress;
 use midnight_coin_structure::contract::ContractAddress;
 use midnight_onchain_runtime::context::QueryContext;
 use midnight_onchain_runtime::cost_model::{CostModel, INITIAL_COST_MODEL};
-use midnight_onchain_runtime::ops::Op;
+use midnight_onchain_runtime::ops::{Op, VersionedLogItem};
 use midnight_onchain_runtime::result_mode::{GatherEvent, ResultModeGather, ResultModeVerify};
 use midnight_onchain_runtime::state::{ChargedState, StateValue};
 use midnight_serialize::{tagged_deserialize, tagged_serialize};
@@ -42,6 +43,9 @@ pub type GatherOp = Op<ResultModeGather, InMemoryDB>;
 
 /// Default in-memory verify-mode Impact VM op.
 pub type VerifyOp = Op<ResultModeVerify, InMemoryDB>;
+
+/// Default in-memory versioned event log item emitted by Impact VM `Log` ops.
+pub type MemLogItem = VersionedLogItem<InMemoryDB>;
 
 /// Gas cost summary returned from Impact VM execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +76,8 @@ pub struct VmQueryOutput {
     pub state_bytes: Vec<u8>,
     /// Read values gathered by `Popeq` operations (in execution order).
     pub reads: Vec<AlignedValue>,
+    /// Emitted event log values gathered by `Log` operations (in execution order).
+    pub logs: Vec<MemLogItem>,
     /// Verify-mode operations with concrete `Popeq { result }` values filled in.
     pub verified_ops: Vec<VerifyOp>,
     /// JSON representation of `verified_ops`.
@@ -148,12 +154,24 @@ pub fn deserialize_state_value(bytes: &[u8]) -> Result<MemStateValue, MidnightEr
 }
 
 /// Execute gather-mode Impact VM ops against `state` at `address`, returning the new state,
-/// gathered reads, materialized verify-mode ops, and gas cost.
+/// gathered reads, emitted logs, materialized verify-mode ops, and gas cost.
 /// `caller` sets `kernel.caller` for a claimed callee, as the ledger does.
 pub fn query_gather(
     state: &MemStateValue,
     address: [u8; 32],
     caller: Option<[u8; 32]>,
+    ops: &[GatherOp],
+) -> Result<VmQueryOutput, MidnightError> {
+    query_gather_with_block(state, address, caller, None, ops)
+}
+
+/// Like [`query_gather`], additionally setting the simulated block timestamp (`tblock` /
+/// `last_block_time`) when `block_time_secs` is provided.
+pub fn query_gather_with_block(
+    state: &MemStateValue,
+    address: [u8; 32],
+    caller: Option<[u8; 32]>,
+    block_time_secs: Option<u64>,
     ops: &[GatherOp],
 ) -> Result<VmQueryOutput, MidnightError> {
     let mut qc = QueryContext::new(
@@ -162,19 +180,24 @@ pub fn query_gather(
     );
     qc.call_context.caller =
         caller.map(|caller| PublicAddress::Contract(ContractAddress(HashOutput(caller))));
+    if let Some(secs) = block_time_secs {
+        let ts = Timestamp::from_secs(secs);
+        qc.call_context.tblock = ts;
+        qc.call_context.last_block_time = ts;
+    }
     let cost_model = initial_cost_model();
     let res = qc
         .query(ops, None, &cost_model)
         .map_err(|e| MidnightError::VmExecution(format!("{e:?}")))?;
 
-    let reads: Vec<AlignedValue> = res
-        .events
-        .into_iter()
-        .filter_map(|ev| match ev {
-            GatherEvent::Read(val) => Some(val),
-            GatherEvent::Log(_) => None,
-        })
-        .collect();
+    let mut reads = Vec::new();
+    let mut logs = Vec::new();
+    for ev in res.events {
+        match ev {
+            GatherEvent::Read(val) => reads.push(val),
+            GatherEvent::Log(val) => logs.push(val),
+        }
+    }
 
     let verified_ops = materialize_verified_ops(ops, &reads)?;
     let verified_ops_json = serde_json::to_string(&verified_ops)?;
@@ -185,6 +208,7 @@ pub fn query_gather(
         state: new_state,
         state_bytes,
         reads,
+        logs,
         verified_ops,
         verified_ops_json,
         gas: res.gas_cost.into(),

@@ -1,0 +1,73 @@
+---
+source: crates/compact-artifacts/src/ir.rs
+---
+import CompactStandardLibrary;
+
+export ledger round: Counter;
+
+export circuit increment(): [] {
+  round.increment(1);
+}
+===
+{
+  "format_version": 1,
+  "ledger": [
+    {
+      "name": "round",
+      "path": [
+        0
+      ],
+      "exported": true,
+      "adt": {
+        "kind": "counter"
+      }
+    }
+  ],
+  "circuits": [
+    {
+      "name": "increment",
+      "kind": "proof",
+      "params": [],
+      "ret_type": {
+        "kind": "tuple",
+        "elements": []
+      },
+      "inputs": [],
+      "output_types": [],
+      "instructions": [
+        {
+          "op": "ledger",
+          "guard": {
+            "kind": "imm",
+            "value": "1"
+          },
+          "ops": [
+            {
+              "op": "idx",
+              "cached": false,
+              "push_path": true,
+              "path": [
+                {
+                  "kind": "static",
+                  "index": 0
+                }
+              ]
+            },
+            {
+              "op": "addi",
+              "immediate": {
+                "kind": "imm",
+                "value": "1"
+              }
+            },
+            {
+              "op": "ins",
+              "cached": true,
+              "n": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

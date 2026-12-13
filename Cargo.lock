@@ -487,7 +487,9 @@ dependencies = [
 name = "compact-artifacts"
 version = "0.1.0"
 dependencies = [
+ "compact-circuit",
  "compact-hir",
+ "compact-ir",
  "compact-parser",
  "compact-sema",
  "compact-span",
@@ -623,6 +625,15 @@ name = "compact-hir"
 version = "0.1.0"
 dependencies = [
  "compact-span",
+]
+
+[[package]]
+name = "compact-ir"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -2497,6 +2508,31 @@ dependencies = [
  "serde",
  "serde_derive",
  "tracing",
+]
+
+[[package]]
+name = "midnight-runtime"
+version = "0.1.0"
+dependencies = [
+ "compact-artifacts",
+ "compact-circuit",
+ "compact-codegen-zkir",
+ "compact-hir",
+ "compact-ir",
+ "compact-parser",
+ "compact-sema",
+ "compact-span",
+ "compact-test-utils",
+ "hex",
+ "midnight-base-crypto",
+ "midnight-core",
+ "midnight-onchain-runtime",
+ "midnight-storage",
+ "midnight-transient-crypto 3.1.0",
+ "num-bigint 0.4.8",
+ "sha2 0.11.1",
+ "sha3",
+ "thiserror",
 ]
 
 [[package]]
