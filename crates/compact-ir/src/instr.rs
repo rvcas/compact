@@ -37,7 +37,7 @@ pub enum Val {
         id: VarId,
     },
     Imm {
-        #[serde(with = "crate::serde_i128")]
+        #[serde(with = "crate::serde_int::serde_i128")]
         value: i128,
     },
     ImmBytes {

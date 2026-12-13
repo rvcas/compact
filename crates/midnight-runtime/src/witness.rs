@@ -19,11 +19,52 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use compact_ir::{ContractBundle, NativeWitness};
-use midnight_core::vm::MemStateValue;
+use midnight_base_crypto::fab::AlignedValue;
+use midnight_core::tx::ContractCallInput;
+use midnight_core::vm::{GasSummary, MemLogItem, MemStateValue, VerifyOp, serialize_state_value};
+use midnight_transient_crypto::curve::Fr;
 
 use crate::RuntimeError;
-use crate::interp::ContractCallRecord;
 use crate::value::CompactValue;
+
+/// Recorded cross-contract callee execution (ordered in call-tree pre-order).
+#[derive(Debug, Clone)]
+pub struct ContractCallRecord {
+    pub address: [u8; 32],
+    pub entry_point: String,
+    pub caller: [u8; 32],
+    pub initial_state: MemStateValue,
+    pub final_state: MemStateValue,
+    pub input: AlignedValue,
+    pub output: AlignedValue,
+    pub verified_ops: Vec<VerifyOp>,
+    pub private_transcript_outputs: Vec<AlignedValue>,
+    pub events: Vec<MemLogItem>,
+    pub comm_comm_rand: Fr,
+    pub gas: GasSummary,
+}
+
+impl ContractCallRecord {
+    /// Convert this callee record into a `midnight-core` [`ContractCallInput`] ready for `build_calls_tx`.
+    pub fn to_contract_call_input(
+        &self,
+        verifier_key_bytes: Vec<u8>,
+        key_location: impl Into<String>,
+    ) -> Result<ContractCallInput, RuntimeError> {
+        Ok(ContractCallInput {
+            contract_address: self.address,
+            entry_point: self.entry_point.clone(),
+            contract_state_bytes: serialize_state_value(&self.initial_state)?,
+            verifier_key_bytes,
+            verified_ops: self.verified_ops.clone(),
+            input: self.input.clone(),
+            output: self.output.clone(),
+            private_transcript_outputs: self.private_transcript_outputs.clone(),
+            comm_comm_rand: self.comm_comm_rand,
+            key_location: key_location.into(),
+        })
+    }
+}
 
 /// Host callback interface supplying user-defined `witness` implementations during rehearsal.
 pub trait WitnessHost {

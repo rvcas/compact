@@ -120,7 +120,7 @@ pub enum WireConstraint {
         bits: u32,
     },
     LessThan {
-        #[serde(with = "crate::serde_u128")]
+        #[serde(with = "crate::serde_int::serde_u128")]
         upper: u128,
         bits: u32,
     },

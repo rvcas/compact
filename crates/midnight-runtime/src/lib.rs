@@ -19,31 +19,31 @@
 //! [`midnight_core`]'s Impact VM and crypto primitives — zero JavaScript, zero Node.js,
 //! and ready for both direct Rust SDK usage and future MIP-0025 capsule isolation.
 
+pub mod codec;
 pub mod error;
 pub mod field;
 pub mod interp;
 pub mod ledger;
 pub mod value;
+pub mod vm_ops;
 pub mod wire;
 pub mod witness;
 
 use std::sync::Arc;
 
+pub use codec::{aligned_to_value, value_to_aligned};
 pub use compact_ir::ContractBundle;
 pub use error::RuntimeError;
 pub use field::{EdwardsPoint, WeierstrassPoint};
 pub use interp::{
-    ContractCallRecord, RehearsalOptions, RehearsalResult, execute_constructor, execute_pure,
-    rehearse_impure,
+    RehearsalOptions, RehearsalResult, execute_constructor, execute_pure, rehearse_impure,
 };
 pub use ledger::{LedgerReader, initial_state_for_bundle};
 pub use midnight_core::vm::{GasSummary, MemLogItem, MemStateValue};
-pub use value::{
-    CompactValue, OpaqueValue, aligned_to_value, default_value_for_type, value_to_aligned,
-};
+pub use value::{CompactValue, OpaqueValue, default_value_for_type};
 pub use witness::{
-    ContractResolver, MemoryContractResolver, NoWitnesses, ResolvedContract, WitnessHost,
-    WitnessMap,
+    ContractCallRecord, ContractResolver, MemoryContractResolver, NoWitnesses, ResolvedContract,
+    WitnessHost, WitnessMap,
 };
 
 /// High-level pure-Rust runner for a compiled [`ContractBundle`].
