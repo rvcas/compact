@@ -15,7 +15,9 @@
 
 use clap::Parser;
 
+pub mod cli_value;
 pub mod cmd;
+pub mod runtime_io;
 
 /// The Compact smart contract compiler toolchain.
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]

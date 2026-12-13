@@ -19,6 +19,9 @@ pub mod build;
 pub mod check;
 pub mod fix;
 pub mod format;
+pub mod inspect;
+pub mod pure;
+pub mod run;
 
 pub const DEFAULT_LINE_LENGTH: usize = 100;
 
@@ -38,6 +41,15 @@ pub enum Cmd {
     /// Apply language migrations and format a Compact source file
     #[command(visible_alias = "fixup")]
     Fix(fix::FixArgs),
+
+    /// Inspect a compiled contract (`out/`, `contract.ir.json`, or `.compact`)
+    Inspect(inspect::InspectArgs),
+
+    /// Execute an exported `pure circuit` locally via `midnight-runtime`
+    Pure(pure::PureArgs),
+
+    /// Rehearse (and optionally check/prove) an exported circuit via `midnight-runtime`
+    Run(run::RunArgs),
 }
 
 impl Cmd {
@@ -47,6 +59,9 @@ impl Cmd {
             Self::Check(args) => args.exec(),
             Self::Format(args) => args.exec(),
             Self::Fix(args) => args.exec(),
+            Self::Inspect(args) => args.exec(),
+            Self::Pure(args) => args.exec(),
+            Self::Run(args) => args.exec(),
         }
     }
 }

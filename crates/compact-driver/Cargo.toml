@@ -31,6 +31,7 @@ compact-diagnostics.workspace = true
 compact-fixup.workspace = true
 compact-fmt.workspace = true
 compact-hir.workspace = true
+compact-ir.workspace = true
 compact-parser.workspace = true
 compact-sema.workspace = true
 compact-span.workspace = true
