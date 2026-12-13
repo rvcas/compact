@@ -1,0 +1,489 @@
+---
+source: crates/compact-artifacts/src/ir.rs
+---
+import CompactStandardLibrary;
+
+export ledger owner: Bytes<32>;
+export ledger count: Counter;
+
+witness secret_key(): Bytes<32>;
+
+constructor(initial_owner: Bytes<32>) {
+  owner = disclose(initial_owner);
+}
+
+export pure circuit double(x: Uint<64>): Uint<64> {
+  return (x + x) as Uint<64>;
+}
+
+export circuit bump(expected: Bytes<32>): Uint<64> {
+  const sk = secret_key();
+  assert(persistentHash<Bytes<32>>(sk) == expected, "bad key");
+  count.increment(1);
+  return count.read();
+}
+===
+{
+  "format_version": 1,
+  "ledger": [
+    {
+      "name": "owner",
+      "path": [
+        0
+      ],
+      "exported": true,
+      "adt": {
+        "kind": "cell",
+        "value": {
+          "kind": "bytes",
+          "len": 32
+        }
+      }
+    },
+    {
+      "name": "count",
+      "path": [
+        1
+      ],
+      "exported": true,
+      "adt": {
+        "kind": "counter"
+      }
+    }
+  ],
+  "witnesses": [
+    {
+      "name": "secret_key",
+      "params": [],
+      "ret_type": {
+        "kind": "bytes",
+        "len": 32
+      }
+    }
+  ],
+  "constructor": {
+    "name": "constructor",
+    "kind": "constructor",
+    "params": [
+      {
+        "name": "initial_owner",
+        "type": {
+          "kind": "bytes",
+          "len": 32
+        },
+        "wires": [
+          0,
+          1
+        ]
+      }
+    ],
+    "ret_type": {
+      "kind": "tuple",
+      "elements": []
+    },
+    "inputs": [
+      [
+        0,
+        "native"
+      ],
+      [
+        1,
+        "native"
+      ]
+    ],
+    "output_types": [],
+    "instructions": [
+      {
+        "op": "constrain_bits",
+        "val": {
+          "kind": "var",
+          "id": 0
+        },
+        "bits": 8
+      },
+      {
+        "op": "constrain_bits",
+        "val": {
+          "kind": "var",
+          "id": 1
+        },
+        "bits": 248
+      },
+      {
+        "op": "ledger",
+        "guard": {
+          "kind": "imm",
+          "value": "1"
+        },
+        "ops": [
+          {
+            "op": "push",
+            "storage": false,
+            "value": {
+              "kind": "cell",
+              "alignment": [
+                {
+                  "kind": "bytes",
+                  "len": 1
+                }
+              ],
+              "values": [
+                {
+                  "kind": "imm",
+                  "value": "0"
+                }
+              ]
+            }
+          },
+          {
+            "op": "push",
+            "storage": true,
+            "value": {
+              "kind": "cell",
+              "alignment": [
+                {
+                  "kind": "bytes",
+                  "len": 32
+                }
+              ],
+              "values": [
+                {
+                  "kind": "var",
+                  "id": 0
+                },
+                {
+                  "kind": "var",
+                  "id": 1
+                }
+              ]
+            }
+          },
+          {
+            "op": "ins",
+            "cached": false,
+            "n": 1
+          }
+        ]
+      }
+    ]
+  },
+  "circuits": [
+    {
+      "name": "bump",
+      "kind": "proof",
+      "params": [
+        {
+          "name": "expected",
+          "type": {
+            "kind": "bytes",
+            "len": 32
+          },
+          "wires": [
+            0,
+            1
+          ]
+        }
+      ],
+      "ret_type": {
+        "kind": "uint",
+        "bits": 64
+      },
+      "inputs": [
+        [
+          0,
+          "native"
+        ],
+        [
+          1,
+          "native"
+        ]
+      ],
+      "output_types": [
+        "native"
+      ],
+      "instructions": [
+        {
+          "op": "constrain_bits",
+          "val": {
+            "kind": "var",
+            "id": 0
+          },
+          "bits": 8
+        },
+        {
+          "op": "constrain_bits",
+          "val": {
+            "kind": "var",
+            "id": 1
+          },
+          "bits": 248
+        },
+        {
+          "op": "witness",
+          "guard": {
+            "kind": "imm",
+            "value": "1"
+          },
+          "target": {
+            "kind": "user",
+            "name": "secret_key"
+          },
+          "args": [],
+          "ret_type": {
+            "kind": "bytes",
+            "len": 32
+          },
+          "outs": [
+            {
+              "var": 2,
+              "wire_type": "native",
+              "constraint": {
+                "kind": "bits",
+                "bits": 8
+              }
+            },
+            {
+              "var": 3,
+              "wire_type": "native",
+              "constraint": {
+                "kind": "bits",
+                "bits": 248
+              }
+            }
+          ]
+        },
+        {
+          "op": "persistent_hash",
+          "alignment": [
+            {
+              "kind": "bytes",
+              "len": 32
+            }
+          ],
+          "inputs": [
+            {
+              "kind": "var",
+              "id": 2
+            },
+            {
+              "kind": "var",
+              "id": 3
+            }
+          ],
+          "output": 4
+        },
+        {
+          "op": "bytes_into_natives",
+          "bytes": 4,
+          "outputs": [
+            5,
+            6
+          ]
+        },
+        {
+          "op": "test_eq",
+          "a": {
+            "kind": "var",
+            "id": 6
+          },
+          "b": {
+            "kind": "var",
+            "id": 0
+          },
+          "output": 7
+        },
+        {
+          "op": "test_eq",
+          "a": {
+            "kind": "var",
+            "id": 5
+          },
+          "b": {
+            "kind": "var",
+            "id": 1
+          },
+          "output": 8
+        },
+        {
+          "op": "cond_select",
+          "bit": {
+            "kind": "var",
+            "id": 7
+          },
+          "a": {
+            "kind": "var",
+            "id": 8
+          },
+          "b": {
+            "kind": "imm",
+            "value": "0"
+          },
+          "output": 9
+        },
+        {
+          "op": "assert",
+          "cond": {
+            "kind": "var",
+            "id": 9
+          },
+          "message": "bad key"
+        },
+        {
+          "op": "ledger",
+          "guard": {
+            "kind": "imm",
+            "value": "1"
+          },
+          "ops": [
+            {
+              "op": "idx",
+              "cached": false,
+              "push_path": true,
+              "path": [
+                {
+                  "kind": "static",
+                  "index": 1
+                }
+              ]
+            },
+            {
+              "op": "addi",
+              "immediate": {
+                "kind": "imm",
+                "value": "1"
+              }
+            },
+            {
+              "op": "ins",
+              "cached": true,
+              "n": 1
+            }
+          ]
+        },
+        {
+          "op": "ledger",
+          "guard": {
+            "kind": "imm",
+            "value": "1"
+          },
+          "reads": [
+            {
+              "var": 10,
+              "wire_type": "native"
+            }
+          ],
+          "ops": [
+            {
+              "op": "dup",
+              "n": 0
+            },
+            {
+              "op": "idx",
+              "cached": false,
+              "push_path": false,
+              "path": [
+                {
+                  "kind": "static",
+                  "index": 1
+                }
+              ]
+            },
+            {
+              "op": "popeq",
+              "cached": true,
+              "alignment": [
+                {
+                  "kind": "bytes",
+                  "len": 8
+                }
+              ],
+              "results": [
+                {
+                  "kind": "var",
+                  "id": 10
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "output",
+          "vals": [
+            {
+              "kind": "var",
+              "id": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "double",
+      "kind": "pure",
+      "params": [
+        {
+          "name": "x",
+          "type": {
+            "kind": "uint",
+            "bits": 64
+          },
+          "wires": [
+            0
+          ]
+        }
+      ],
+      "ret_type": {
+        "kind": "uint",
+        "bits": 64
+      },
+      "inputs": [
+        [
+          0,
+          "native"
+        ]
+      ],
+      "output_types": [
+        "native"
+      ],
+      "instructions": [
+        {
+          "op": "constrain_bits",
+          "val": {
+            "kind": "var",
+            "id": 0
+          },
+          "bits": 64
+        },
+        {
+          "op": "add",
+          "a": {
+            "kind": "var",
+            "id": 0
+          },
+          "b": {
+            "kind": "var",
+            "id": 0
+          },
+          "output": 1
+        },
+        {
+          "op": "constrain_bits",
+          "val": {
+            "kind": "var",
+            "id": 1
+          },
+          "bits": 64
+        },
+        {
+          "op": "output",
+          "vals": [
+            {
+              "kind": "var",
+              "id": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

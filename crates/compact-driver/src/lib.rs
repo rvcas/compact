@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use compact_artifacts::{render_contract_info, render_contract_manifest};
+use compact_artifacts::{render_contract_info, render_contract_ir, render_contract_manifest};
 use compact_ast::Ast;
 use compact_circuit::lower_to_circuits_with_options;
 pub use compact_circuit::{OptLevel, OptOptions};
@@ -331,8 +331,13 @@ pub fn build_with_reporter(
         .unwrap_or_else(|| source_display.clone());
 
     let runtime_module = options.runtime.as_deref().unwrap_or(DEFAULT_RUNTIME_MODULE);
-    let (contract_info_json, ts_result) = rayon::join(
-        || render_contract_info(&hir),
+    let ((contract_info_json, contract_ir_json), ts_result) = rayon::join(
+        || {
+            rayon::join(
+                || render_contract_info(&hir),
+                || render_contract_ir(&hir, &circuit_prog),
+            )
+        },
         || {
             generate_ts_with_runtime(
                 &TsCodegenInput {
@@ -376,6 +381,10 @@ pub fn build_with_reporter(
     let map_path = contract_dir.join("index.js.map");
     write_file(&map_path, &ts_bundle.source_map)?;
     written_files.push(map_path);
+
+    let ir_path = contract_dir.join("contract.ir.json");
+    write_file(&ir_path, contract_ir_json)?;
+    written_files.push(ir_path);
 
     // Write compiler/contract-manifest.json
     let manifest_json = render_contract_manifest(&options.target, OUTPUT_SUBDIRECTORIES)
@@ -566,6 +575,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -583,6 +593,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(manifest["contract"]["index.js"]["type"], "file");
+        assert_eq!(manifest["contract"]["contract.ir.json"]["type"], "file");
         assert_eq!(manifest["zkir"]["increment.zkir"]["type"], "file");
         assert_eq!(manifest["compiler"]["contract-info.json"]["type"], "file");
 
@@ -640,6 +651,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -712,6 +724,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -769,6 +782,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -838,6 +852,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -896,6 +911,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -946,6 +962,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -1007,6 +1024,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -1070,6 +1088,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 
@@ -1129,6 +1148,7 @@ mod tests {
         assert!(out_dir.join("contract/index.js").is_file());
         assert!(out_dir.join("contract/index.d.ts").is_file());
         assert!(out_dir.join("contract/index.js.map").is_file());
+        assert!(out_dir.join("contract/contract.ir.json").is_file());
         assert!(out_dir.join("compiler/contract-info.json").is_file());
         assert!(out_dir.join("compiler/contract-manifest.json").is_file());
 

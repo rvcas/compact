@@ -1,0 +1,17 @@
+---
+source: crates/midnight-runtime/tests/execution.rs
+---
+import CompactStandardLibrary;
+
+export ledger round: Counter;
+
+export circuit increment(): [] {
+  round.increment(1);
+}
+===
+initial:
+round: 0
+after increment #1 (result=()):
+round: 1
+after increment #2 (result=()):
+round: 2

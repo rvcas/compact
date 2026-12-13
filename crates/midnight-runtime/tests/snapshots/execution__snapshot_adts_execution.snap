@@ -1,0 +1,42 @@
+---
+source: crates/midnight-runtime/tests/execution.rs
+---
+import CompactStandardLibrary;
+
+export ledger active: Boolean;
+export ledger total: Counter;
+export ledger members: Set<Uint<64>>;
+export ledger balances: Map<Uint<64>, Uint<64>>;
+export ledger tree: MerkleTree<4, Bytes<32>>;
+
+constructor(initial_active: Boolean) {
+  active = disclose(initial_active);
+}
+
+export circuit record(id: Uint<64>, amount: Uint<64>, leaf: Bytes<32>): Boolean {
+  assert(active, "contract inactive");
+  total.increment(1);
+  members.insert(disclose(id));
+  balances.insert(disclose(id), disclose(amount));
+  tree.insert(disclose(leaf));
+  return members.member(disclose(id));
+}
+===
+after constructor:
+active: true
+total: 0
+members: Set{}
+balances: Map{}
+tree: MerkleTree<depth=4>(count=0, root=0)
+after record #1 (is_member=true):
+active: true
+total: 1
+members: Set{1}
+balances: Map{1 => 500}
+tree: MerkleTree<depth=4>(count=1, root=39867204956964276931928272529408539420772094898402656470261999122367644137465)
+after record #2 (is_member=true):
+active: true
+total: 2
+members: Set{1, 2}
+balances: Map{1 => 500, 2 => 750}
+tree: MerkleTree<depth=4>(count=2, root=3736060304652501143488775643274086543492542321156851155273152254985075726048)
