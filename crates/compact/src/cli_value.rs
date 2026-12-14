@@ -469,7 +469,7 @@ pub fn build_witness_map(
     Ok(map)
 }
 
-/// Resolve a witness by exact name or unique suffix (e.g. `secret_key` matches `private$secret_key`).
+/// Resolve a witness by exact name or unique `$`-prefixed suffix.
 fn find_witness_def<'a>(bundle: &'a ContractBundle, name: &str) -> miette::Result<&'a WitnessDef> {
     if let Some(w) = bundle.witnesses.iter().find(|w| w.name == name) {
         return Ok(w);
