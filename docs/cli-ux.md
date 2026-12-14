@@ -163,25 +163,34 @@ compact inspect [--json] <CONTRACT>
 ```
 
 ```text
-$ compact inspect examples/tiny.compact
-Contract: examples/tiny.compact (IR v1)
+$ compact inspect examples/proof_io.compact
+Contract: examples/proof_io.compact (IR v1)
 
 Ledger Storage:
-  [0] authority : Bytes<32>  (private)
-  [1] value : Field  (exported)
-  [2] state : STATE  (private)
+  [0] calls : Counter  (exported)
+  [1] last_point : JubjubPoint  (exported)
+  [2] total : Field  (exported)
+  [3] last_secp : Secp256k1Point  (exported)
+  [4] last_ed_scalar : Curve25519Scalar  (exported)
 
 Constructor:
-  constructor(v: Field)
+  (none — initializes default ADT state)
 
 Circuits:
-  set(v: Field) -> []                      [proof, k=13]
-  get() -> Maybe                           [proof, k=7]
-  clear() -> []                            [proof, k=13]
-  public_key(sk: Bytes<32>) -> Bytes<32>   [pure]
+  double_point(p: JubjubPoint) -> JubjubPoint [proof, k=7]
+  add_secret_point(p: JubjubPoint) -> JubjubPoint [proof, k=7]
+  scaled_sum(a: Field, b: Field, label: Opaque<"string">) -> Field [proof, k=7]
+  hash_bytes(x: Bytes<32>, y: Bytes<20>) -> Bytes<32> [proof, k=13]
+  mul_base(a: Secp256k1Base, b: Secp256k1Base) -> Secp256k1Base [proof, k=11]
+  echo_secp(p: Secp256k1Point) -> Secp256k1Point [proof, k=11]
+  echo_p256(p: Secp256r1Point) -> Secp256r1Point [proof, k=11]
+  add_ed_scalar(a: Curve25519Scalar, b: Curve25519Scalar) -> Curve25519Scalar [proof, k=11]
+  read_foreign() -> [Secp256k1Point, Curve25519Scalar] [proof, k=12]
+  store_foreign(p: Secp256k1Point, s: Curve25519Scalar) -> Secp256k1Point [proof, k=12]
 
 Witnesses:
-  witness private$secret_key(): Bytes<32>
+  witness secret_point(): JubjubPoint
+  witness secret_scalar(): Field
 ```
 
 ---
@@ -268,31 +277,29 @@ Ledger Diff:
   round: 1 -> 2
 ```
 
-Run a contract with a constructor and witness (from either `.compact` or a built `out/` directory):
+Run a contract with typed circuit arguments and a witness (from either `.compact` or a built `out/` directory):
 
 ```text
-$ compact run examples/tiny.compact get \
-    --ctor-arg 42 \
-    --witness secret_key=0x1111111111111111111111111111111111111111111111111111111111111111 \
-    --check
-  Rehearsing get
-    Checking get ZKIR preimage (k=7)
-     Checked get ZKIR ok (6 skipped PIs)
-Result: { is_some: true, value: Field(42) }
-Gas:    read=0.34ms  compute=2.50ms  write=0B  del=0B  ops=6
+$ compact run examples/proof_io.compact scaled_sum 10 25 "hello" \
+    --witness secret_scalar=3 --check
+  Rehearsing scaled_sum
+    Checking scaled_sum ZKIR preimage (k=7)
+     Checked scaled_sum ZKIR ok (6 skipped PIs)
+Result: Field(85)
+Gas:    read=0.26ms  compute=2.56ms  write=936B  del=934B  ops=6
 
-Ledger State (unchanged):
-  authority: 0xbf69bdfbf4f23b0fa5da7fddbc30dc2df7710634b566874fed7043101a6a0f89
-  value: Field(42)
-  state: Enum(1)
+Ledger Diff:
+  calls: 0 -> 1
+  total: Field(0) -> Field(85)
 ```
 
 Missing witnesses fail fast with the declared signature and flag hint:
 
 ```text
-$ compact run examples/tiny.compact get --ctor-arg 42
-Error:   × missing witness implementation `private$secret_key` while running `get`
-  │ (witness private$secret_key(): Bytes<32>)
-  help: pass `--witness private$secret_key=<value>` or `--witness-file
+$ compact run examples/proof_io.compact scaled_sum 10 25 "hello"
+  Rehearsing scaled_sum
+Error:   × missing witness implementation `secret_scalar` while running `scaled_sum`
+  │ (witness secret_scalar(): Field)
+  help: pass `--witness secret_scalar=<value>` or `--witness-file
         witnesses.json`
 ```
