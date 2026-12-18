@@ -36,14 +36,15 @@ pub use compact_ir::ContractBundle;
 pub use error::RuntimeError;
 pub use field::{EdwardsPoint, WeierstrassPoint};
 pub use interp::{
-    RehearsalOptions, RehearsalResult, execute_constructor, execute_pure, rehearse_impure,
+    RehearsalOptions, RehearsalResult, dry_run_missing_witnesses, execute_constructor,
+    execute_pure, rehearse_impure,
 };
 pub use ledger::{LedgerReader, initial_state_for_bundle};
 pub use midnight_core::vm::{GasSummary, MemLogItem, MemStateValue};
 pub use value::{CompactValue, OpaqueValue, default_value_for_type};
 pub use witness::{
-    ContractCallRecord, ContractResolver, MemoryContractResolver, NoWitnesses, ResolvedContract,
-    WitnessHost, WitnessMap,
+    ContractCallRecord, ContractResolver, MemoryContractResolver, MissingWitnessInfo, NoWitnesses,
+    ResolvedContract, WitnessHost, WitnessMap,
 };
 
 /// High-level pure-Rust runner for a compiled [`ContractBundle`].
@@ -133,6 +134,42 @@ impl ContractRuntime {
             .circuit(name)
             .ok_or_else(|| RuntimeError::UnknownCircuit(name.to_owned()))?;
         rehearse_impure(circuit, args, state, witnesses, opts)
+    }
+
+    /// Dry-run the contract constructor (if present) to collect all missing witnesses.
+    pub fn dry_run_missing_witnesses_constructor(
+        &self,
+        args: &[CompactValue],
+        witnesses: &mut dyn WitnessHost,
+        contract_address: [u8; 32],
+        coin_public_key: [u8; 32],
+    ) -> Result<Vec<MissingWitnessInfo>, RuntimeError> {
+        let Some(ctor) = &self.bundle.constructor else {
+            return Ok(Vec::new());
+        };
+        let base = initial_state_for_bundle(&self.bundle)?;
+        let opts = RehearsalOptions {
+            contract_address,
+            coin_public_key,
+            ..Default::default()
+        };
+        dry_run_missing_witnesses(ctor, args, base, witnesses, &opts)
+    }
+
+    /// Dry-run an exported impure circuit to collect all reachable missing witnesses.
+    pub fn dry_run_missing_witnesses(
+        &self,
+        name: &str,
+        args: &[CompactValue],
+        state: MemStateValue,
+        witnesses: &mut dyn WitnessHost,
+        opts: &RehearsalOptions<'_>,
+    ) -> Result<Vec<MissingWitnessInfo>, RuntimeError> {
+        let circuit = self
+            .bundle
+            .circuit(name)
+            .ok_or_else(|| RuntimeError::UnknownCircuit(name.to_owned()))?;
+        dry_run_missing_witnesses(circuit, args, state, witnesses, opts)
     }
 
     /// Create a typed [`LedgerReader`] view over `state`.

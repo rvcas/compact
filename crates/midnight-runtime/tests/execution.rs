@@ -830,3 +830,90 @@ fn e2e_cross_contract_call_prove_and_verify() {
         5
     );
 }
+
+#[test]
+fn dry_run_collects_multiple_and_conditional_missing_witnesses() {
+    let compiled = compile_contract(
+        r#"
+        import CompactStandardLibrary;
+
+        export ledger out: Field;
+
+        witness primary(): Field;
+        witness secondary(): Field;
+        witness conditional_branch(): Field;
+
+        export circuit run(flag: Boolean): Field {
+          const a = primary();
+          assert(a != 0, "primary must be non-zero");
+          const b = secondary();
+          const c = (flag && a == 9) ? conditional_branch() : 0;
+          out = disclose(a + b + c);
+          return disclose(a + b + c);
+        }
+        "#,
+    );
+
+    let state = compiled
+        .runtime
+        .initial_state(&[], &mut NoWitnesses, [0u8; 32], [0u8; 32])
+        .unwrap();
+    let opts = RehearsalOptions::default();
+
+    // 1. With `flag = true` and no witnesses: `primary` & `secondary` unconditional,
+    //    `conditional_branch` flagged conditional because its guard depends on substituted `a`.
+    let missing = compiled
+        .runtime
+        .dry_run_missing_witnesses(
+            "run",
+            &[CompactValue::Bool(true)],
+            state.clone(),
+            &mut NoWitnesses,
+            &opts,
+        )
+        .unwrap();
+    assert_eq!(
+        missing,
+        vec![
+            midnight_runtime::MissingWitnessInfo {
+                name: "primary".into(),
+                conditional: false,
+            },
+            midnight_runtime::MissingWitnessInfo {
+                name: "secondary".into(),
+                conditional: false,
+            },
+            midnight_runtime::MissingWitnessInfo {
+                name: "conditional_branch".into(),
+                conditional: true,
+            },
+        ]
+    );
+
+    // 2. When `primary` is supplied as `9` and `flag = true`, `conditional_branch`'s guard is
+    //    concretely true before any substitution -> reported as non-conditional alongside `secondary`.
+    let mut partial = WitnessMap::new().with("primary", |_| Ok(CompactValue::field(9)));
+    let missing_partial = compiled
+        .runtime
+        .dry_run_missing_witnesses(
+            "run",
+            &[CompactValue::Bool(true)],
+            state,
+            &mut partial,
+            &opts,
+        )
+        .unwrap();
+    assert_eq!(
+        missing_partial,
+        vec![
+            midnight_runtime::MissingWitnessInfo {
+                name: "secondary".into(),
+                conditional: false,
+            },
+            midnight_runtime::MissingWitnessInfo {
+                name: "conditional_branch".into(),
+                conditional: false,
+            },
+        ]
+    );
+}
