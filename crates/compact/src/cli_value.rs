@@ -556,9 +556,9 @@ pub fn summarize_ledger(reader: &LedgerReader<'_>) -> Vec<(String, String)> {
                 .counter(&field.name)
                 .map(|v| v.to_string())
                 .unwrap_or_else(|e| format!("<err: {e}>")),
-            LedgerAdtDef::Cell { .. } => reader
+            LedgerAdtDef::Cell { value } => reader
                 .cell(&field.name)
-                .map(|v| format_display_value(&v))
+                .map(|v| format_typed_value(value, &v))
                 .unwrap_or_else(|e| format!("<err: {e}>")),
             LedgerAdtDef::Set { .. } => reader
                 .map_or_set_len(&field.name)
@@ -568,10 +568,11 @@ pub fn summarize_ledger(reader: &LedgerReader<'_>) -> Vec<(String, String)> {
                 .map_or_set_len(&field.name)
                 .map(|n| format!("Map(len={n})"))
                 .unwrap_or_else(|e| format!("<err: {e}>")),
-            LedgerAdtDef::List { .. } => reader
+            LedgerAdtDef::List { element } => reader
                 .list_elements(&field.name)
                 .map(|els| {
-                    let items: Vec<String> = els.iter().map(format_display_value).collect();
+                    let items: Vec<String> =
+                        els.iter().map(|v| format_typed_value(element, v)).collect();
                     format!("[{}]", items.join(", "))
                 })
                 .unwrap_or_else(|e| format!("<err: {e}>")),
@@ -587,6 +588,52 @@ pub fn summarize_ledger(reader: &LedgerReader<'_>) -> Vec<(String, String)> {
         rows.push((field.name.clone(), rendered));
     }
     rows
+}
+
+/// Schema-aware human-friendly display for [`CompactValue`].
+///
+/// Renders enum variants using their declared Compact names (e.g. `STATE::set` instead of
+/// `Enum(1)`) and readable strings for `Opaque<"string">`.
+pub fn format_typed_value(ty: &TypeDef, val: &CompactValue) -> String {
+    match (ty, val) {
+        (TypeDef::Enum { name, variants }, CompactValue::Enum(tag)) => {
+            if let Some(variant) = variants.get(*tag as usize) {
+                format!("{name}::{variant}")
+            } else {
+                format!("{name}({tag})")
+            }
+        }
+        (TypeDef::Vector { element, .. }, CompactValue::Vector(items)) => {
+            let rendered: Vec<String> = items
+                .iter()
+                .map(|v| format_typed_value(element, v))
+                .collect();
+            format!("[{}]", rendered.join(", "))
+        }
+        (TypeDef::Tuple { elements }, CompactValue::Tuple(items)) => {
+            let rendered: Vec<String> = elements
+                .iter()
+                .zip(items)
+                .map(|(t, v)| format_typed_value(t, v))
+                .collect();
+            format!("({})", rendered.join(", "))
+        }
+        (TypeDef::Struct { fields, .. }, CompactValue::Struct(val_fields)) => {
+            let rendered: Vec<String> = val_fields
+                .iter()
+                .map(|(k, v)| {
+                    let formatted = fields
+                        .iter()
+                        .find(|f| f.name == *k)
+                        .map(|f| format_typed_value(&f.ty, v))
+                        .unwrap_or_else(|| format_display_value(v));
+                    format!("{k}: {formatted}")
+                })
+                .collect();
+            format!("{{ {} }}", rendered.join(", "))
+        }
+        (_, other) => format_display_value(other),
+    }
 }
 
 /// Human-friendly display for [`CompactValue`] (shows readable strings for `Opaque<"string">`).

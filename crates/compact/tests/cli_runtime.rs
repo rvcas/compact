@@ -133,6 +133,7 @@ fn run_counter_persists_state_checks_zkir_and_proves_with_test_srs() {
             witness_file: None,
             state: None,
             save_state: Some(state_file.clone()),
+            persist: None,
             contract_address: None,
             coin_public_key: None,
             block_time: None,
@@ -158,6 +159,7 @@ fn run_counter_persists_state_checks_zkir_and_proves_with_test_srs() {
             witness_file: None,
             state: Some(state_file.clone()),
             save_state: Some(state_file),
+            persist: None,
             contract_address: None,
             coin_public_key: None,
             block_time: None,
@@ -190,6 +192,7 @@ fn run_tiny_with_witness_and_fail_fast_when_missing() {
             witness_file: None,
             state: None,
             save_state: None,
+            persist: None,
             contract_address: None,
             coin_public_key: None,
             block_time: None,
@@ -224,6 +227,7 @@ fn run_tiny_with_witness_and_fail_fast_when_missing() {
             witness_file: None,
             state: None,
             save_state: None,
+            persist: None,
             contract_address: None,
             coin_public_key: None,
             block_time: None,
@@ -276,4 +280,301 @@ export pure circuit add_fields(a: Field, b: Field): Field {
     .unwrap();
     let j: serde_json::Value = serde_json::from_str(&json_out).unwrap();
     assert_eq!(j["output"], "42");
+}
+
+#[test]
+fn run_persist_initializes_reloads_and_renders_named_enums() {
+    let src = repo_example("tiny.compact");
+    let tmp = tempfile::tempdir().unwrap();
+    let persist_file = tmp.path().join("tiny.state");
+    let sk = format!("0x{}", "11".repeat(32));
+
+    // 1. `--persist` conflicts with `--state` and `--save-state`.
+    assert!(
+        Cli::try_parse_from([
+            "compact",
+            "run",
+            "examples/tiny.compact",
+            "get",
+            "--persist",
+            "/tmp/a.state",
+            "--state",
+            "/tmp/b.state",
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "compact",
+            "run",
+            "examples/tiny.compact",
+            "get",
+            "--persist",
+            "/tmp/a.state",
+            "--save-state",
+            "/tmp/b.state",
+        ])
+        .is_err()
+    );
+
+    // 2. First call: file does not exist -> runs constructor, saves state, prints `STATE::set`.
+    let out1 = execute_run(
+        &RunArgs {
+            contract: src.clone(),
+            circuit: "get".into(),
+            args: vec![],
+            ctor_args: vec!["42".into()],
+            witnesses: vec![format!("secret_key={sk}")],
+            witness_file: None,
+            state: None,
+            save_state: None,
+            persist: Some(persist_file.clone()),
+            contract_address: None,
+            coin_public_key: None,
+            block_time: None,
+            check: false,
+            prove: false,
+            test_srs: false,
+            quiet: true,
+            json: false,
+        },
+        &SilentStatusReporter,
+    )
+    .unwrap();
+    assert!(out1.contains("state: STATE::set"), "out1:\n{out1}");
+    assert!(persist_file.is_file());
+
+    // 3. Second call: loads persisted state, clears it, saves back, prints `STATE::set -> STATE::unset`.
+    let out2 = execute_run(
+        &RunArgs {
+            contract: src.clone(),
+            circuit: "clear".into(),
+            args: vec![],
+            ctor_args: vec![],
+            witnesses: vec![format!("secret_key={sk}")],
+            witness_file: None,
+            state: None,
+            save_state: None,
+            persist: Some(persist_file.clone()),
+            contract_address: None,
+            coin_public_key: None,
+            block_time: None,
+            check: false,
+            prove: false,
+            test_srs: false,
+            quiet: true,
+            json: false,
+        },
+        &SilentStatusReporter,
+    )
+    .unwrap();
+    assert!(
+        out2.contains("state: STATE::set -> STATE::unset"),
+        "out2:\n{out2}"
+    );
+
+    // 4. Third call: `set(99)` updates persisted state (`STATE::unset -> STATE::set`).
+    let out3 = execute_run(
+        &RunArgs {
+            contract: src.clone(),
+            circuit: "set".into(),
+            args: vec!["99".into()],
+            ctor_args: vec![],
+            witnesses: vec![format!("secret_key={sk}")],
+            witness_file: None,
+            state: None,
+            save_state: None,
+            persist: Some(persist_file.clone()),
+            contract_address: None,
+            coin_public_key: None,
+            block_time: None,
+            check: false,
+            prove: false,
+            test_srs: false,
+            quiet: true,
+            json: false,
+        },
+        &SilentStatusReporter,
+    )
+    .unwrap();
+    assert!(
+        out3.contains("state: STATE::unset -> STATE::set"),
+        "out3:\n{out3}"
+    );
+    assert!(
+        out3.contains("value: Field(0) -> Field(99)"),
+        "out3:\n{out3}"
+    );
+
+    // 5. Fourth call: `get()` reads 99 directly from persisted state without needing witnesses.
+    let out4 = execute_run(
+        &RunArgs {
+            contract: src,
+            circuit: "get".into(),
+            args: vec![],
+            ctor_args: vec![],
+            witnesses: vec![],
+            witness_file: None,
+            state: None,
+            save_state: None,
+            persist: Some(persist_file),
+            contract_address: None,
+            coin_public_key: None,
+            block_time: None,
+            check: false,
+            prove: false,
+            test_srs: false,
+            quiet: true,
+            json: false,
+        },
+        &SilentStatusReporter,
+    )
+    .unwrap();
+    assert!(
+        out4.contains("Result: { is_some: true, value: Field(99) }"),
+        "out4:\n{out4}"
+    );
+}
+
+#[test]
+fn run_reports_all_missing_witnesses_in_single_dry_run_diagnostic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_path = tmp.path().join("multi_witness.compact");
+    std::fs::write(
+        &src_path,
+        r#"
+import CompactStandardLibrary;
+
+export ledger total: Field;
+
+witness first_secret(): Field;
+witness second_secret(): Field;
+witness bonus_secret(): Field;
+
+export circuit combine(): Field {
+  const a = first_secret();
+  assert(a != 0, "first secret must be non-zero");
+  const b = second_secret();
+  const c = a == 7 ? bonus_secret() : 0;
+  total = disclose(a + b + c);
+  return disclose(a + b + c);
+}
+"#,
+    )
+    .unwrap();
+
+    // Missing all witnesses -> dry-run reports first_secret, second_secret, and conditional bonus_secret.
+    let err = execute_run(
+        &RunArgs {
+            contract: src_path.clone(),
+            circuit: "combine".into(),
+            args: vec![],
+            ctor_args: vec![],
+            witnesses: vec![],
+            witness_file: None,
+            state: None,
+            save_state: None,
+            persist: None,
+            contract_address: None,
+            coin_public_key: None,
+            block_time: None,
+            check: false,
+            prove: false,
+            test_srs: false,
+            quiet: true,
+            json: false,
+        },
+        &SilentStatusReporter,
+    )
+    .unwrap_err();
+    let rendered = format!("{err:?}");
+    assert!(
+        rendered.contains("missing 3 witness implementations"),
+        "err:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("witness first_secret(): Field"),
+        "err:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("witness second_secret(): Field"),
+        "err:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("witness bonus_secret(): Field  (conditional)"),
+        "err:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("--witness first_secret=<value>")
+            && rendered.contains("--witness second_secret=<value>")
+            && rendered.contains("--witness bonus_secret=<value>"),
+        "err:\n{rendered}"
+    );
+
+    // Supplying `first_secret=1` (so `a == 7` is definitely false) -> only `second_secret` is missing!
+    let err_partial = execute_run(
+        &RunArgs {
+            contract: src_path,
+            circuit: "combine".into(),
+            args: vec![],
+            ctor_args: vec![],
+            witnesses: vec!["first_secret=1".into()],
+            witness_file: None,
+            state: None,
+            save_state: None,
+            persist: None,
+            contract_address: None,
+            coin_public_key: None,
+            block_time: None,
+            check: false,
+            prove: false,
+            test_srs: false,
+            quiet: true,
+            json: false,
+        },
+        &SilentStatusReporter,
+    )
+    .unwrap_err();
+    let rendered_partial = format!("{err_partial:?}");
+    assert!(
+        rendered_partial.contains("missing witness implementation `second_secret`"),
+        "err:\n{rendered_partial}"
+    );
+    assert!(
+        !rendered_partial.contains("bonus_secret"),
+        "untaken branch should not be reported once concrete guard is false:\n{rendered_partial}"
+    );
+}
+
+#[test]
+fn inspect_aligns_circuit_metadata_columns_evenly() {
+    let out = render_inspect(&InspectArgs {
+        contract: repo_example("proof_io.compact"),
+        json: false,
+    })
+    .unwrap();
+    let mut bracket_cols = Vec::new();
+    let mut in_circuits = false;
+    for line in out.lines() {
+        if line == "Circuits:" {
+            in_circuits = true;
+            continue;
+        }
+        if in_circuits {
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(idx) = line.find("[proof") {
+                bracket_cols.push(idx);
+            }
+        }
+    }
+    assert!(
+        bracket_cols.len() >= 5,
+        "expected multiple proof circuits in proof_io:\n{out}"
+    );
+    assert!(
+        bracket_cols.iter().all(|&c| c == bracket_cols[0]),
+        "circuit metadata columns misaligned: {bracket_cols:?}\n{out}"
+    );
 }

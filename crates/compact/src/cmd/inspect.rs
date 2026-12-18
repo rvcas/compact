@@ -181,32 +181,40 @@ pub fn render_inspect(args: &InspectArgs) -> miette::Result<String> {
     if bundle.circuits.is_empty() {
         out.push_str("  (none)\n");
     } else {
-        for c in &bundle.circuits {
-            let sig = format!(
-                "{}({}) -> {}",
-                c.name,
-                format_params(&c.params),
-                format_type(&c.ret_type)
-            );
-            let mut meta = vec![
-                match c.kind {
-                    CircuitKind::Proof => "proof",
-                    CircuitKind::Impure => "impure",
-                    CircuitKind::Pure => "pure",
-                    CircuitKind::Constructor => "constructor",
+        let rows: Vec<(String, String)> = bundle
+            .circuits
+            .iter()
+            .map(|c| {
+                let sig = format!(
+                    "{}({}) -> {}",
+                    c.name,
+                    format_params(&c.params),
+                    format_type(&c.ret_type)
+                );
+                let mut meta = vec![
+                    match c.kind {
+                        CircuitKind::Proof => "proof",
+                        CircuitKind::Impure => "impure",
+                        CircuitKind::Pure => "pure",
+                        CircuitKind::Constructor => "constructor",
+                    }
+                    .to_owned(),
+                ];
+                if let Some(k) = loaded.bzkir_for(&c.name).and_then(|b| ir_k(b).ok()) {
+                    meta.push(format!("k={k}"));
                 }
-                .to_owned(),
-            ];
-            if let Some(k) = loaded.bzkir_for(&c.name).and_then(|b| ir_k(b).ok()) {
-                meta.push(format!("k={k}"));
-            }
-            if let Some(pk) = loaded.key_file_len(&c.name, "prover") {
-                meta.push(format!("pk={}", format_size(pk)));
-            }
-            if let Some(vk) = loaded.key_file_len(&c.name, "verifier") {
-                meta.push(format!("vk={}", format_size(vk)));
-            }
-            let _ = writeln!(out, "  {sig:<40} [{}]", meta.join(", "));
+                if let Some(pk) = loaded.key_file_len(&c.name, "prover") {
+                    meta.push(format!("pk={}", format_size(pk)));
+                }
+                if let Some(vk) = loaded.key_file_len(&c.name, "verifier") {
+                    meta.push(format!("vk={}", format_size(vk)));
+                }
+                (sig, meta.join(", "))
+            })
+            .collect();
+        let width = rows.iter().map(|(sig, _)| sig.len()).max().unwrap_or(0);
+        for (sig, meta) in rows {
+            let _ = writeln!(out, "  {sig:<width$}  [{meta}]");
         }
     }
 

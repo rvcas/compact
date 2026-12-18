@@ -37,12 +37,12 @@ use crate::codec::{
     args_to_aligned, repack_wires_to_value, unpack_value_to_wires, value_to_aligned,
 };
 use crate::field::{curve_field_modulus, fr_to_fixed_le_bytes};
-use crate::value::{CompactValue, OpaqueValue};
+use crate::value::{CompactValue, OpaqueValue, default_value_for_type};
 use crate::vm_ops::{decode_popeq_reads, materialize_gather_ops};
 use crate::wire::{WireVal, eval_val, pack_alignment_atoms};
 use crate::witness::{
-    CalleeWitnessGuard, ContractCallRecord, ContractResolver, CrossContractSession, NoWitnesses,
-    WitnessHost, eval_native_witness,
+    CalleeWitnessGuard, ContractCallRecord, ContractResolver, CrossContractSession,
+    MissingWitnessInfo, NoWitnesses, WitnessHost, eval_native_witness,
 };
 
 /// Options configuring an impure circuit rehearsal.
@@ -123,6 +123,192 @@ impl RehearsalResult {
     }
 }
 
+/// Internal accumulator for read-only missing-witness dry-runs with per-wire taint tracking.
+#[derive(Default)]
+struct WitnessDryRun {
+    missing: Vec<MissingWitnessInfo>,
+    substituted: bool,
+    last_pc: usize,
+    tainted: Vec<bool>,
+}
+
+impl WitnessDryRun {
+    fn init_wires(&mut self, wire_cap: usize) {
+        self.tainted.clear();
+        self.tainted.resize(wire_cap, false);
+    }
+
+    fn is_var_tainted(&self, id: VarId) -> bool {
+        self.tainted.get(id.0 as usize).copied().unwrap_or(false)
+    }
+
+    fn is_val_tainted(&self, val: &Val) -> bool {
+        match val {
+            Val::Var { id } => self.is_var_tainted(*id),
+            Val::Imm { .. } | Val::ImmBytes { .. } => false,
+        }
+    }
+
+    fn set_tainted(&mut self, id: VarId, tainted: bool) {
+        if let Some(slot) = self.tainted.get_mut(id.0 as usize) {
+            *slot = tainted;
+        }
+    }
+
+    fn propagate_instr(&mut self, instr: &Instr) {
+        match instr {
+            Instr::Copy { val, output }
+            | Instr::Neg { a: val, output }
+            | Instr::Inv { a: val, output }
+            | Instr::Not { a: val, output }
+            | Instr::ToBytes {
+                input: val, output, ..
+            }
+            | Instr::JubjubScalarFromNative {
+                native: val,
+                output,
+            }
+            | Instr::EcMulGenerator {
+                scalar: val,
+                output,
+            } => self.set_tainted(*output, self.is_val_tainted(val)),
+            Instr::FromBytes { bytes, output, .. } | Instr::Slice { bytes, output, .. } => {
+                self.set_tainted(*output, self.is_var_tainted(*bytes));
+            }
+            Instr::Add { a, b, output }
+            | Instr::Mul { a, b, output }
+            | Instr::TestEq { a, b, output }
+            | Instr::LessThan { a, b, output, .. }
+            | Instr::EcMul {
+                a,
+                scalar: b,
+                output,
+            }
+            | Instr::FromCoordinates { x: a, y: b, output } => {
+                self.set_tainted(*output, self.is_val_tainted(a) || self.is_val_tainted(b));
+            }
+            Instr::CondSelect { bit, a, b, output } => {
+                let t =
+                    self.is_val_tainted(bit) || self.is_val_tainted(a) || self.is_val_tainted(b);
+                self.set_tainted(*output, t);
+            }
+            Instr::DivModPowerOfTwo {
+                val,
+                quotient,
+                remainder,
+                ..
+            } => {
+                let t = self.is_val_tainted(val);
+                self.set_tainted(*quotient, t);
+                self.set_tainted(*remainder, t);
+            }
+            Instr::Encode { input, outputs } => {
+                let t = self.is_val_tainted(input);
+                for &o in outputs {
+                    self.set_tainted(o, t);
+                }
+            }
+            Instr::BytesFromNatives { inputs, output, .. }
+            | Instr::PersistentHash { inputs, output, .. }
+            | Instr::Keccak256 { inputs, output, .. }
+            | Instr::Sha512 { inputs, output, .. }
+            | Instr::TransientHash { inputs, output }
+            | Instr::HashToCurve { inputs, output } => {
+                let t = inputs.iter().any(|v| self.is_val_tainted(v));
+                self.set_tainted(*output, t);
+            }
+            Instr::BytesIntoNatives { bytes, outputs } => {
+                let t = self.is_var_tainted(*bytes);
+                for &o in outputs {
+                    self.set_tainted(o, t);
+                }
+            }
+            Instr::IntoCoordinates { point, x, y } => {
+                let t = self.is_val_tainted(point);
+                self.set_tainted(*x, t);
+                self.set_tainted(*y, t);
+            }
+            Instr::Ledger { guard, reads, .. } => {
+                let t = self.is_val_tainted(guard);
+                for r in reads {
+                    self.set_tainted(r.var, t);
+                    for &ev in &r.encoded_vars {
+                        self.set_tainted(ev, t);
+                    }
+                }
+            }
+            Instr::Witness { .. }
+            | Instr::ConstrainToBoolean { .. }
+            | Instr::ConstrainBits { .. }
+            | Instr::ConstrainEq { .. }
+            | Instr::Assert { .. }
+            | Instr::Output { .. } => {}
+        }
+    }
+
+    fn record(&mut self, name: &str, conditional: bool) {
+        if let Some(existing) = self.missing.iter_mut().find(|m| m.name == name) {
+            if !conditional {
+                existing.conditional = false;
+            }
+            return;
+        }
+        self.missing.push(MissingWitnessInfo {
+            name: name.to_owned(),
+            conditional,
+        });
+    }
+}
+
+/// Perform a read-only dry-run of `circuit` to discover all reachable missing witnesses.
+///
+/// Whenever a user witness is missing, its return type's default value is substituted so execution
+/// can continue past subsequent assertions and discover additional witnesses later in the circuit.
+pub fn dry_run_missing_witnesses(
+    circuit: &CircuitDef,
+    args: &[CompactValue],
+    state: MemStateValue,
+    witnesses: &mut dyn WitnessHost,
+    opts: &RehearsalOptions<'_>,
+) -> Result<Vec<MissingWitnessInfo>, RuntimeError> {
+    let mut session = opts
+        .resolver
+        .map(|r| CrossContractSession::new(opts.contract_address, r));
+    let mut dry_run = WitnessDryRun::default();
+    let res = execute_circuit_inner(
+        circuit,
+        args,
+        state,
+        opts.contract_address,
+        opts.coin_public_key,
+        opts.caller,
+        opts.block_time_secs,
+        witnesses,
+        session.as_mut(),
+        Some(&mut dry_run),
+    );
+    if let Err(err) = res {
+        if !dry_run.substituted {
+            return Err(err);
+        }
+        // Execution aborted after substituting a default witness value (e.g. invalid curve point):
+        // scan remaining instructions statically so no further missing witnesses are missed.
+        for instr in circuit.instructions.iter().skip(dry_run.last_pc + 1) {
+            if let Instr::Witness {
+                guard,
+                target: WitnessTarget::User { name },
+                ..
+            } = instr
+                && !guard.is_const_false()
+                && witnesses.is_defined(name) != Some(true)
+            {
+                dry_run.record(name, !guard.is_const_true());
+            }
+        }
+    }
+    Ok(dry_run.missing)
+}
+
 /// Execute a pure circuit without ledger state or witnesses.
 pub fn execute_pure(
     circuit: &CircuitDef,
@@ -146,6 +332,7 @@ pub fn execute_pure(
         None,
         &mut no_witnesses,
         None,
+        None,
     )?;
     Ok(res.output)
 }
@@ -168,6 +355,7 @@ pub fn execute_constructor(
         None,
         None,
         witnesses,
+        None,
         None,
     )?;
     Ok(res.final_state)
@@ -201,6 +389,7 @@ pub fn rehearse_impure(
         opts.block_time_secs,
         witnesses,
         session.as_mut(),
+        None,
     )
 }
 
@@ -314,6 +503,7 @@ fn execute_circuit_inner(
     block_time_secs: Option<u64>,
     witnesses: &mut dyn WitnessHost,
     mut session: Option<&mut CrossContractSession<'_>>,
+    mut dry_run: Option<&mut WitnessDryRun>,
 ) -> Result<RehearsalResult, RuntimeError> {
     if args.len() != circuit.params.len() {
         return Err(RuntimeError::ArityMismatch {
@@ -335,6 +525,9 @@ fn execute_circuit_inner(
     };
 
     let (wire_cap, host_cap) = register_capacities(circuit);
+    if let Some(dr) = dry_run.as_deref_mut() {
+        dr.init_wires(wire_cap);
+    }
     let mut wires: Vec<Option<WireVal>> = vec![None; wire_cap];
     let mut hosts: Vec<Option<OpaqueValue>> = vec![None; host_cap];
 
@@ -365,7 +558,11 @@ fn execute_circuit_inner(
     let mut output_vals: Option<Vec<WireVal>> = None;
 
     // 2. Interpret SSA instructions sequentially.
-    for instr in &circuit.instructions {
+    for (pc, instr) in circuit.instructions.iter().enumerate() {
+        if let Some(dr) = dry_run.as_deref_mut() {
+            dr.last_pc = pc;
+        }
+        let dry_substituted = dry_run.as_deref().is_some_and(|dr| dr.substituted);
         match instr {
             Instr::Copy { val, output } => {
                 wires[output.0 as usize] = Some(eval_val(val, &wires)?);
@@ -386,7 +583,12 @@ fn execute_circuit_inner(
             }
             Instr::Inv { a, output } => {
                 let va = eval_val(a, &wires)?;
-                wires[output.0 as usize] = Some(va.inv()?);
+                let inv = match va.inv() {
+                    Ok(v) => v,
+                    Err(_) if dry_substituted => WireVal::Native(Fr::from(0u64)),
+                    Err(e) => return Err(e),
+                };
+                wires[output.0 as usize] = Some(inv);
             }
             Instr::Not { a, output } => {
                 let va = eval_val(a, &wires)?.is_truthy()?;
@@ -434,26 +636,30 @@ fn execute_circuit_inner(
             }
             Instr::ConstrainToBoolean { val } => {
                 let n = eval_val(val, &wires)?.as_biguint()?;
-                if n != BigUint::ZERO && n != BigUint::from(1u32) {
+                if n != BigUint::ZERO && n != BigUint::from(1u32) && !dry_substituted {
                     return Err(RuntimeError::ConstraintFailed(format!(
                         "expected boolean (0 or 1), got {n}"
                     )));
                 }
             }
             Instr::ConstrainBits { val, bits } => {
-                check_bits_constraint(&eval_val(val, &wires)?.as_biguint()?, *bits)?;
+                if let Err(e) = check_bits_constraint(&eval_val(val, &wires)?.as_biguint()?, *bits)
+                    && !dry_substituted
+                {
+                    return Err(e);
+                }
             }
             Instr::ConstrainEq { a, b } => {
                 let va = eval_val(a, &wires)?;
                 let vb = eval_val(b, &wires)?;
-                if !va.eq_wire(&vb)? {
+                if !va.eq_wire(&vb)? && !dry_substituted {
                     return Err(RuntimeError::ConstraintFailed(format!(
                         "equality constraint failed: {va:?} != {vb:?}"
                     )));
                 }
             }
             Instr::Assert { cond, message } => {
-                if !eval_val(cond, &wires)?.is_truthy()? {
+                if !eval_val(cond, &wires)?.is_truthy()? && !dry_substituted {
                     return Err(RuntimeError::AssertionFailed(message.clone()));
                 }
             }
@@ -613,31 +819,49 @@ fn execute_circuit_inner(
                     }
                 }
                 if !guard.is_const_false() && eval_val(guard, &wires)?.is_truthy()? {
-                    let gather_ops = materialize_gather_ops(ops, &wires)?;
-                    let popeq_alignments: Vec<&[AlignmentAtom]> = ops
-                        .iter()
-                        .filter_map(|op| match op {
-                            ImpactVmOp::Popeq { alignment, .. } => Some(alignment.as_slice()),
-                            _ => None,
-                        })
-                        .collect();
-                    let out = query_gather_with_block(
-                        &current_state,
-                        contract_address,
-                        caller,
-                        block_time_secs,
-                        &gather_ops,
-                    )?;
-                    current_state = out.state;
-                    if is_impure {
-                        verified_ops.extend(out.verified_ops);
-                        events.extend(out.logs);
-                        total_gas.read_time_ps += out.gas.read_time_ps;
-                        total_gas.compute_time_ps += out.gas.compute_time_ps;
-                        total_gas.bytes_written += out.gas.bytes_written;
-                        total_gas.bytes_deleted += out.gas.bytes_deleted;
+                    let gather_res = materialize_gather_ops(ops, &wires).and_then(|gather_ops| {
+                        let out = query_gather_with_block(
+                            &current_state,
+                            contract_address,
+                            caller,
+                            block_time_secs,
+                            &gather_ops,
+                        )?;
+                        Ok(out)
+                    });
+                    match gather_res {
+                        Ok(out) => {
+                            let popeq_alignments: Vec<&[AlignmentAtom]> = ops
+                                .iter()
+                                .filter_map(|op| match op {
+                                    ImpactVmOp::Popeq { alignment, .. } => {
+                                        Some(alignment.as_slice())
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            current_state = out.state;
+                            if is_impure && dry_run.is_none() {
+                                verified_ops.extend(out.verified_ops);
+                                events.extend(out.logs);
+                                total_gas.read_time_ps += out.gas.read_time_ps;
+                                total_gas.compute_time_ps += out.gas.compute_time_ps;
+                                total_gas.bytes_written += out.gas.bytes_written;
+                                total_gas.bytes_deleted += out.gas.bytes_deleted;
+                            }
+                            if let Err(e) =
+                                decode_popeq_reads(reads, &popeq_alignments, &out.reads, &mut wires)
+                                && !dry_substituted
+                            {
+                                return Err(e);
+                            }
+                        }
+                        Err(_) if dry_substituted => {
+                            // Keep default-initialized read wires when a substituted witness
+                            // value causes a ledger lookup/check to fail during dry-run.
+                        }
+                        Err(e) => return Err(e),
                     }
-                    decode_popeq_reads(reads, &popeq_alignments, &out.reads, &mut wires)?;
                 }
             }
             Instr::Witness {
@@ -677,18 +901,34 @@ fn execute_circuit_inner(
                     }
 
                     match target {
-                        WitnessTarget::User { name } => {
-                            let res = witnesses.call(name, &arg_vals)?;
-                            if is_impure && !outs.is_empty() {
-                                private_transcript_outputs.push(value_to_aligned(ret_type, &res)?);
+                        WitnessTarget::User { name } => match witnesses.call(name, &arg_vals) {
+                            Ok(res) => {
+                                if is_impure && !outs.is_empty() && dry_run.is_none() {
+                                    private_transcript_outputs
+                                        .push(value_to_aligned(ret_type, &res)?);
+                                }
+                                bind_witness_outputs(
+                                    ret_type, &res, outs, host_outs, &mut wires, &mut hosts,
+                                )?;
                             }
-                            bind_witness_outputs(
-                                ret_type, &res, outs, host_outs, &mut wires, &mut hosts,
-                            )?;
-                        }
+                            Err(RuntimeError::MissingWitness(_)) if dry_run.is_some() => {
+                                let dr = dry_run.as_deref_mut().expect("checked is_some");
+                                let conditional = dr.is_val_tainted(guard);
+                                dr.record(name, conditional);
+                                dr.substituted = true;
+                                for o in outs {
+                                    dr.set_tainted(o.var, true);
+                                }
+                                let fallback = default_value_for_type(ret_type);
+                                bind_witness_outputs(
+                                    ret_type, &fallback, outs, host_outs, &mut wires, &mut hosts,
+                                )?;
+                            }
+                            Err(e) => return Err(e),
+                        },
                         WitnessTarget::Native { op } => {
                             let res = eval_native_witness(*op, coin_public_key, &arg_vals)?;
-                            if is_impure && !outs.is_empty() {
+                            if is_impure && !outs.is_empty() && dry_run.is_none() {
                                 private_transcript_outputs.push(value_to_aligned(ret_type, &res)?);
                             }
                             bind_witness_outputs(
@@ -696,6 +936,11 @@ fn execute_circuit_inner(
                             )?;
                         }
                         WitnessTarget::ContractCall { method, .. } => {
+                            if dry_run.is_some() {
+                                // Callees cannot invoke caller witnesses; skip cross-contract
+                                // side effects during a missing-witness dry-run.
+                                continue;
+                            }
                             let Some((receiver, call_args)) = arg_vals.split_first() else {
                                 return Err(RuntimeError::InvalidValue(format!(
                                     "cross-contract call `{method}` missing receiver argument"
@@ -730,6 +975,7 @@ fn execute_circuit_inner(
                                 block_time_secs,
                                 &mut guard_host,
                                 Some(sess),
+                                None,
                             );
                             let callee_res = match callee_res {
                                 Ok(r) => {
@@ -798,6 +1044,18 @@ fn execute_circuit_inner(
                             }
                         }
                     }
+                } else if let (Some(dr), WitnessTarget::User { name }) =
+                    (dry_run.as_deref_mut(), target)
+                    && !guard.is_const_false()
+                    && dr.is_val_tainted(guard)
+                    && witnesses.is_defined(name) == Some(false)
+                {
+                    // Guard evaluated false on a value tainted by an earlier missing witness;
+                    // mark both this witness (conditionally needed) and its default outputs tainted.
+                    dr.record(name, true);
+                    for o in outs {
+                        dr.set_tainted(o.var, true);
+                    }
                 }
             }
             Instr::Output { vals } => {
@@ -809,6 +1067,9 @@ fn execute_circuit_inner(
                     output_vals = Some(evaluated);
                 }
             }
+        }
+        if let Some(dr) = dry_run.as_deref_mut() {
+            dr.propagate_instr(instr);
         }
     }
 

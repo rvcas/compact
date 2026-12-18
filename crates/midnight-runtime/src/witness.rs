@@ -66,9 +66,25 @@ impl ContractCallRecord {
     }
 }
 
+/// A missing user witness discovered during a read-only dry-run pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingWitnessInfo {
+    /// Declared witness name in the contract IR.
+    pub name: String,
+    /// `true` when this witness sits behind a non-constant branch guard evaluated after an
+    /// earlier missing witness was substituted with a default value.
+    pub conditional: bool,
+}
+
 /// Host callback interface supplying user-defined `witness` implementations during rehearsal.
 pub trait WitnessHost {
     fn call(&mut self, name: &str, args: &[CompactValue]) -> Result<CompactValue, RuntimeError>;
+
+    /// Optional non-invoking check used during missing-witness dry-runs to tell whether a
+    /// witness on a skipped guarded branch is already supplied.
+    fn is_defined(&self, _name: &str) -> Option<bool> {
+        None
+    }
 }
 
 /// Default witness host that rejects any witness invocation.
@@ -78,6 +94,10 @@ pub struct NoWitnesses;
 impl WitnessHost for NoWitnesses {
     fn call(&mut self, name: &str, _args: &[CompactValue]) -> Result<CompactValue, RuntimeError> {
         Err(RuntimeError::MissingWitness(name.to_owned()))
+    }
+
+    fn is_defined(&self, _name: &str) -> Option<bool> {
+        Some(false)
     }
 }
 
@@ -142,6 +162,10 @@ impl WitnessHost for WitnessMap {
             .get_mut(name)
             .ok_or_else(|| RuntimeError::MissingWitness(name.to_owned()))?;
         handler(args)
+    }
+
+    fn is_defined(&self, name: &str) -> Option<bool> {
+        Some(self.handlers.contains_key(name))
     }
 }
 
