@@ -177,16 +177,16 @@ Constructor:
   (none — initializes default ADT state)
 
 Circuits:
-  double_point(p: JubjubPoint) -> JubjubPoint [proof, k=7]
-  add_secret_point(p: JubjubPoint) -> JubjubPoint [proof, k=7]
-  scaled_sum(a: Field, b: Field, label: Opaque<"string">) -> Field [proof, k=7]
-  hash_bytes(x: Bytes<32>, y: Bytes<20>) -> Bytes<32> [proof, k=13]
-  mul_base(a: Secp256k1Base, b: Secp256k1Base) -> Secp256k1Base [proof, k=11]
-  echo_secp(p: Secp256k1Point) -> Secp256k1Point [proof, k=11]
-  echo_p256(p: Secp256r1Point) -> Secp256r1Point [proof, k=11]
-  add_ed_scalar(a: Curve25519Scalar, b: Curve25519Scalar) -> Curve25519Scalar [proof, k=11]
-  read_foreign() -> [Secp256k1Point, Curve25519Scalar] [proof, k=12]
-  store_foreign(p: Secp256k1Point, s: Curve25519Scalar) -> Secp256k1Point [proof, k=12]
+  double_point(p: JubjubPoint) -> JubjubPoint                                  [proof, k=7]
+  add_secret_point(p: JubjubPoint) -> JubjubPoint                              [proof, k=7]
+  scaled_sum(a: Field, b: Field, label: Opaque<"string">) -> Field             [proof, k=7]
+  hash_bytes(x: Bytes<32>, y: Bytes<20>) -> Bytes<32>                          [proof, k=13]
+  mul_base(a: Secp256k1Base, b: Secp256k1Base) -> Secp256k1Base                [proof, k=11]
+  echo_secp(p: Secp256k1Point) -> Secp256k1Point                               [proof, k=11]
+  echo_p256(p: Secp256r1Point) -> Secp256r1Point                               [proof, k=11]
+  add_ed_scalar(a: Curve25519Scalar, b: Curve25519Scalar) -> Curve25519Scalar  [proof, k=11]
+  read_foreign() -> [Secp256k1Point, Curve25519Scalar]                         [proof, k=12]
+  store_foreign(p: Secp256k1Point, s: Curve25519Scalar) -> Secp256k1Point      [proof, k=12]
 
 Witnesses:
   witness secret_point(): JubjubPoint
@@ -228,6 +228,7 @@ compact run [OPTIONS] <CONTRACT> <CIRCUIT> [ARGS...]
 | `--witness-file <PATH>`        | —       | JSON file mapping witness names to return values                                               |
 | `--state <PATH>`               | —       | Load existing serialized contract state instead of running the constructor                     |
 | `--save-state <PATH>`          | —       | Save updated contract state after rehearsal succeeds                                           |
+| `--persist <PATH>`             | —       | Load state from file if it exists (otherwise run constructor) and save updated state back      |
 | `--contract-address <HEX32>`   | zero    | Simulated 32-byte contract address                                                             |
 | `--coin-public-key <HEX32>`    | zero    | Simulated 32-byte coin public key                                                              |
 | `--block-time <SECS>`          | —       | Simulated block timestamp in Unix seconds (for `blockTime*` assertions)                        |
@@ -248,11 +249,11 @@ compact run [OPTIONS] <CONTRACT> <CIRCUIT> [ARGS...]
 
 ### Examples
 
-Rehearse, check ZKIR, prove & verify a Halo2 proof offline, and persist state across calls:
+Rehearse, check ZKIR, prove & verify a Halo2 proof offline, and persist state across calls (using `--persist`, or explicit `--state`/`--save-state`):
 
 ```text
 $ compact run examples/counter.compact increment \
-    --check --prove --test-srs --save-state counter.state
+    --check --prove --test-srs --persist counter.state
   Rehearsing increment
     Checking increment ZKIR preimage (k=6)
      Checked increment ZKIR ok (3 skipped PIs)
@@ -268,7 +269,7 @@ Ledger Diff:
 Continue from the saved state:
 
 ```text
-$ compact run examples/counter.compact increment --state counter.state --save-state counter.state
+$ compact run examples/counter.compact increment --persist counter.state
   Rehearsing increment
 Result: ()
 Gas:    read=0.17ms  compute=1.32ms  write=36B  del=36B  ops=3
@@ -293,7 +294,7 @@ Ledger Diff:
   total: Field(0) -> Field(85)
 ```
 
-Missing witnesses fail fast with the declared signature and flag hint:
+Missing witnesses fail fast with a read-only dry-run that collects all reachable missing witnesses (marking guard-dependent ones as `(conditional)`) and prints their declared signatures with a single copy-pastable `--witness` hint:
 
 ```text
 $ compact run examples/proof_io.compact scaled_sum 10 25 "hello"
@@ -303,3 +304,5 @@ Error:   × missing witness implementation `secret_scalar` while running `scaled
   help: pass `--witness secret_scalar=<value>` or `--witness-file
         witnesses.json`
 ```
+
+Enums in results and ledger diffs render with their declared names (e.g. `STATE::set -> STATE::unset`).
