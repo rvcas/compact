@@ -25,12 +25,14 @@ use midnight_core::prover::{
     NativeProver, check_preimage, generate_unsafe_test_params, ir_k, serialize_preimage,
     verify_proof, verify_proof_with_params,
 };
-use midnight_runtime::{RehearsalOptions, RuntimeError};
+use midnight_runtime::{
+    MissingWitnessInfo, RehearsalOptions, RuntimeError, initial_state_for_bundle,
+};
 use miette::{IntoDiagnostic, miette};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 use crate::cli_value::{
-    build_witness_map, format_display_value, format_type, format_witness_sig, parse_args,
+    build_witness_map, format_type, format_typed_value, format_witness_sig, parse_args,
     parse_hex_32, summarize_ledger, value_to_json,
 };
 use crate::runtime_io::{LoadedContract, load_state_file, save_state_file};
@@ -65,6 +67,10 @@ pub struct RunArgs {
     /// Save updated contract state to this file after rehearsal succeeds
     #[arg(long)]
     pub save_state: Option<PathBuf>,
+
+    /// Load state from this file if it exists (otherwise run constructor) and save updated state back
+    #[arg(long, conflicts_with_all = ["state", "save_state"])]
+    pub persist: Option<PathBuf>,
 
     /// Simulated 32-byte contract address (hex, defaults to all zeros)
     #[arg(long)]
@@ -149,36 +155,7 @@ pub fn execute_run(args: &RunArgs, reporter: &dyn StatusReporter) -> miette::Res
 
     let mut witness_map = build_witness_map(bundle, args.witness_file.as_deref(), &args.witnesses)?;
 
-    // Initialize or load contract state.
-    let initial_state = if let Some(state_path) = &args.state {
-        load_state_file(state_path)?
-    } else {
-        let ctor_params = bundle
-            .constructor
-            .as_ref()
-            .map(|c| c.params.as_slice())
-            .unwrap_or(&[]);
-        let ctor_vals = parse_args("constructor", ctor_params, &args.ctor_args)?;
-        loaded
-            .runtime
-            .initial_state(
-                &ctor_vals,
-                &mut witness_map,
-                contract_address,
-                coin_public_key,
-            )
-            .map_err(|e| enrich_runtime_error(bundle, &args.circuit, e))?
-    };
-
     let call_args = parse_args(&circuit.name, &circuit.params, &args.args)?;
-    let before_ledger = summarize_ledger(&loaded.runtime.ledger(&initial_state));
-
-    let time_suffix = args
-        .block_time
-        .map(|t| format!(" (block_time={t})"))
-        .unwrap_or_default();
-    reporter.status("Rehearsing", &format!("{}{time_suffix}", circuit.name));
-
     let opts = RehearsalOptions {
         contract_address,
         coin_public_key,
@@ -187,16 +164,96 @@ pub fn execute_run(args: &RunArgs, reporter: &dyn StatusReporter) -> miette::Res
         resolver: None,
     };
 
-    let res = loaded
-        .runtime
-        .rehearse(
-            &circuit.name,
-            &call_args,
-            initial_state,
+    // Initialize or load contract state.
+    let load_path = args
+        .state
+        .as_deref()
+        .or_else(|| args.persist.as_deref().filter(|p| p.is_file()));
+    let initial_state = if let Some(state_path) = load_path {
+        load_state_file(state_path)?
+    } else {
+        let ctor_params = bundle
+            .constructor
+            .as_ref()
+            .map(|c| c.params.as_slice())
+            .unwrap_or(&[]);
+        let ctor_vals = parse_args("constructor", ctor_params, &args.ctor_args)?;
+        match loaded.runtime.initial_state(
+            &ctor_vals,
             &mut witness_map,
-            &opts,
-        )
-        .map_err(|e| enrich_runtime_error(bundle, &circuit.name, e))?;
+            contract_address,
+            coin_public_key,
+        ) {
+            Ok(state) => state,
+            Err(RuntimeError::MissingWitness(first)) => {
+                let mut missing = loaded
+                    .runtime
+                    .dry_run_missing_witnesses_constructor(
+                        &ctor_vals,
+                        &mut witness_map,
+                        contract_address,
+                        coin_public_key,
+                    )
+                    .unwrap_or_default();
+                if let Ok(base) = initial_state_for_bundle(bundle)
+                    && let Ok(circuit_missing) = loaded.runtime.dry_run_missing_witnesses(
+                        &circuit.name,
+                        &call_args,
+                        base,
+                        &mut witness_map,
+                        &opts,
+                    )
+                {
+                    merge_missing_witnesses(&mut missing, circuit_missing);
+                }
+                return Err(format_missing_witnesses(
+                    bundle,
+                    &circuit.name,
+                    &first,
+                    &missing,
+                ));
+            }
+            Err(e) => return Err(enrich_runtime_error(&circuit.name, e)),
+        }
+    };
+
+    let before_ledger = summarize_ledger(&loaded.runtime.ledger(&initial_state));
+
+    let time_suffix = args
+        .block_time
+        .map(|t| format!(" (block_time={t})"))
+        .unwrap_or_default();
+    reporter.status("Rehearsing", &format!("{}{time_suffix}", circuit.name));
+
+    let dry_run_state = initial_state.clone();
+    let res = match loaded.runtime.rehearse(
+        &circuit.name,
+        &call_args,
+        initial_state,
+        &mut witness_map,
+        &opts,
+    ) {
+        Ok(r) => r,
+        Err(RuntimeError::MissingWitness(first)) => {
+            let missing = loaded
+                .runtime
+                .dry_run_missing_witnesses(
+                    &circuit.name,
+                    &call_args,
+                    dry_run_state,
+                    &mut witness_map,
+                    &opts,
+                )
+                .unwrap_or_default();
+            return Err(format_missing_witnesses(
+                bundle,
+                &circuit.name,
+                &first,
+                &missing,
+            ));
+        }
+        Err(e) => return Err(enrich_runtime_error(&circuit.name, e)),
+    };
 
     let after_ledger = summarize_ledger(&loaded.runtime.ledger(&res.final_state));
 
@@ -288,7 +345,7 @@ pub fn execute_run(args: &RunArgs, reporter: &dyn StatusReporter) -> miette::Res
         }
     }
 
-    if let Some(save_path) = &args.save_state {
+    if let Some(save_path) = args.save_state.as_deref().or(args.persist.as_deref()) {
         save_state_file(save_path, &res.final_state)?;
     }
 
@@ -335,7 +392,11 @@ pub fn execute_run(args: &RunArgs, reporter: &dyn StatusReporter) -> miette::Res
     }
 
     let mut out = String::new();
-    let _ = writeln!(out, "Result: {}", format_display_value(&res.output));
+    let _ = writeln!(
+        out,
+        "Result: {}",
+        format_typed_value(&circuit.ret_type, &res.output)
+    );
     let _ = writeln!(
         out,
         "Gas:    read={:.2}ms  compute={:.2}ms  write={}B  del={}B  ops={}",
@@ -368,26 +429,76 @@ pub fn execute_run(args: &RunArgs, reporter: &dyn StatusReporter) -> miette::Res
     Ok(out)
 }
 
-fn enrich_runtime_error(
+fn merge_missing_witnesses(acc: &mut Vec<MissingWitnessInfo>, extra: Vec<MissingWitnessInfo>) {
+    for item in extra {
+        if let Some(existing) = acc.iter_mut().find(|m| m.name == item.name) {
+            if !item.conditional {
+                existing.conditional = false;
+            }
+        } else {
+            acc.push(item);
+        }
+    }
+}
+
+fn format_missing_witnesses(
     bundle: &ContractBundle,
     circuit: &str,
-    err: RuntimeError,
+    first_name: &str,
+    discovered: &[MissingWitnessInfo],
 ) -> miette::Report {
+    let mut items: Vec<MissingWitnessInfo> = discovered.to_vec();
+    if items.is_empty() {
+        items.push(MissingWitnessInfo {
+            name: first_name.to_owned(),
+            conditional: false,
+        });
+    }
+
+    let lookup_sig = |name: &str| {
+        bundle
+            .witnesses
+            .iter()
+            .find(|w| w.name == name)
+            .map(format_witness_sig)
+            .unwrap_or_else(|| format!("witness {name}(...)"))
+    };
+
+    let flags: Vec<String> = items
+        .iter()
+        .map(|m| format!("--witness {}=<value>", m.name))
+        .collect();
+    let help_msg = format!(
+        "pass `{}` or `--witness-file witnesses.json`",
+        flags.join(" ")
+    );
+
+    if items.len() == 1 {
+        let m = &items[0];
+        let sig = lookup_sig(&m.name);
+        return miette!(
+            help = help_msg,
+            "missing witness implementation `{}` while running `{circuit}` ({sig})",
+            m.name
+        );
+    }
+
+    let mut list = String::new();
+    for m in &items {
+        let sig = lookup_sig(&m.name);
+        let suffix = if m.conditional { "  (conditional)" } else { "" };
+        let _ = writeln!(list, "  - {sig}{suffix}");
+    }
+    miette!(
+        help = help_msg,
+        "missing {} witness implementations while running `{circuit}`:\n{}",
+        items.len(),
+        list.trim_end()
+    )
+}
+
+fn enrich_runtime_error(circuit: &str, err: RuntimeError) -> miette::Report {
     match err {
-        RuntimeError::MissingWitness(name) => {
-            let sig = bundle
-                .witnesses
-                .iter()
-                .find(|w| w.name == name)
-                .map(format_witness_sig)
-                .unwrap_or_else(|| format!("witness {name}(...)"));
-            let help_msg =
-                format!("pass `--witness {name}=<value>` or `--witness-file witnesses.json`");
-            miette!(
-                help = help_msg,
-                "missing witness implementation `{name}` while running `{circuit}` ({sig})"
-            )
-        }
         RuntimeError::AssertionFailed(msg) => {
             miette!(
                 help = "rehearsal stopped before proving or submitting",

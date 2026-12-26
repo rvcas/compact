@@ -20,7 +20,7 @@ use compact_ir::CircuitKind;
 use miette::{IntoDiagnostic, miette};
 use serde_json::json;
 
-use crate::cli_value::{format_display_value, format_type, parse_args, value_to_json};
+use crate::cli_value::{format_type, format_typed_value, parse_args, value_to_json};
 use crate::runtime_io::LoadedContract;
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -97,5 +97,8 @@ pub fn render_pure(args: &PureArgs) -> miette::Result<String> {
         return Ok(s);
     }
 
-    Ok(format!("{}\n", format_display_value(&result)))
+    Ok(format!(
+        "{}\n",
+        format_typed_value(&circuit.ret_type, &result)
+    ))
 }
